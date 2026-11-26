@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -49,15 +50,6 @@ func NewTorrentClient(port uint16) *TorrentClient {
 	}
 }
 
-func random20Bytes() [20]byte {
-	var b [20]byte
-	_, err := rand.Read(b[:])
-	if err != nil {
-		panic("random 20 bytes panic")
-	}
-	return b
-}
-
 func (t *TorrentClient) GetPeerStringID() string {
 	return string(t.peerID[:])
 }
@@ -78,6 +70,31 @@ func (t *TorrentClient) StartTorrent(torrentfile torrent.TorrentFile) {
 	if trackerResponse == nil {
 		panic("No valid tracker annoucne responses")
 	}
+
+	peerlist, err := trackerResponse.GetPeers()
+
+	if len(*peerlist) == 0 {
+		panic("No peers found")
+	}
+
+	// now we have peer list we can iterate over it and find valid activePeers
+
+	var peerConns []*peers.PeerConn
+
+	for _, p := range *peerlist {
+		conn, err := t.PeerHandshakeProtocol(p,torrentfile.InfoHash)
+
+		if err != nil {
+			fmt.Printf("[LOGS] peer %s timed out while attempting to connect -> %+v\n", p.Address(), err)
+			continue
+		}
+
+		// peer replied, make a conn
+		peerConns = append(peerConns,peers.MakePeerConn(p,conn) )
+		fmt.Printf("[LOGS] peer %s successfull handshake \n", p.Address())
+	}
+
+	fmt.Printf("[LOGS] succesfully connected to %d peers\n", len(peerConns))
 
 }
 
@@ -142,10 +159,21 @@ func (t TorrentClient) udpHandshakeProtocol(udpURL *url.URL, torrentfile *torren
 		return nil, err
 	}
 
-	fmt.Printf("passed connect request with connID of %d, attempting announce request\n", connectionID)
+	fmt.Printf("[LOG]: passed connect request with connID of %d, attempting announce request\n", connectionID)
 
 	// send announce request with returned connectionID for verification
-	return t.sendAnnounceReq(udpURL, connectionID, torrentfile)
+	res, announceErr := t.sendAnnounceReq(udpURL, connectionID, torrentfile)
+
+	if announceErr == nil {
+		// make peers
+		peers, err := res.GetPeers()
+		if err != nil {
+			return nil, fmt.Errorf("announce succeeeded however deserialzing peers failed with error %+v\n", err)
+		}
+		fmt.Printf("[LOG]: passed announce request with %d peer(s) and interval %d seconds\n", len(*peers), res.Interval)
+	}
+
+	return res, announceErr
 }
 
 /*
@@ -222,43 +250,27 @@ func (t TorrentClient) sendAnnounceReq(udpURL *url.URL, connectionID uint64, tor
 		return nil, err
 	}
 
-	// response:
-	// Offset      Size            Name            Value
-	// 0           32-bit integer  action          1 // announce
-	// 4           32-bit integer  transaction_id
-	// 8           32-bit integer  interval
-	// 12          32-bit integer  leechers
-	// 16          32-bit integer  seeders
-	// 20 + 6 * n  32-bit integer  IP address
-
-	// now we validate the response is valid
-
-	if len(resp) < 20 {
-		// cannot be a valid response
-		return nil, fmt.Errorf("response malformed : number of bytes is less than 20")
+	udpAnnounceResponse, err := tracker.DeserializeUDPAnnounceResponse(resp)
+	if err != nil {
+		return nil, err
 	}
 
-	// obtain each value returned into a easy to handle variable
-	action := binary.BigEndian.Uint32(resp[:4])
-	respTransactionID := binary.BigEndian.Uint32(resp[4:8])
-
-	if action != 1 {
+	if udpAnnounceResponse.Action != 1 {
 		return nil, fmt.Errorf("response unexpected value - the value of announce in the response was not 1 (announce request response)")
 	}
 
-	if respTransactionID != transactionID {
+	if udpAnnounceResponse.TransactionID != transactionID {
 		return nil, fmt.Errorf("transaction ID's do not match")
 	}
 
 	// valid response now
 
-	peerBlob := resp[20:]
-	if len(peerBlob)%6 != 0 {
-		return nil, fmt.Errorf("length of peer blob is not a valid size 6N")
-	}
-
 	return &tracker.TrackerResponse{
-		RawPeers: peerBlob,
+		FailureReason: "",
+		RawPeers:      udpAnnounceResponse.Peers,
+		Interval:      int64(udpAnnounceResponse.Interval),
+		Complete:      int64(udpAnnounceResponse.Seeders),
+		Incomplete:    int64(udpAnnounceResponse.Leechers),
 	}, nil
 }
 
@@ -279,6 +291,7 @@ func (t TorrentClient) sendConnectUDPReq(udpURL *url.URL) (uint64, error) {
 	if udpURL.Scheme != "udp" {
 		return 0, fmt.Errorf("url scheme is not udp instead is %s ", udpURL.Host)
 	}
+	fmt.Println("[LOG]: sending udp request")
 
 	// build connect connectMsg
 	connectMsg, transactionID := tracker.NewUDPConnectRequest()
@@ -302,52 +315,82 @@ func (t TorrentClient) sendConnectUDPReq(udpURL *url.URL) (uint64, error) {
 
 }
 
-// PeerHandshakeProtocol attempts to start a connection to a peer using the peer communications protocol
-// this is always done via tcp or utp
+// PeerHandshakeProtocol attempts to establish a connection to a peer using
+// the BitTorrent peer wire protocol over TCP.
 func (c TorrentClient) PeerHandshakeProtocol(peer peers.Peer, infoHash [20]byte) (*net.TCPConn, error) {
 	if len(peer.IP()) == 0 || peer.Port() == 0 {
 		return nil, fmt.Errorf("peer is malformed - %s", peer.Address())
 	}
 
-	// build initHandshakeMsg
+	// Build initial handshake message.
 	initHandshakeMsg := peers.NewBitTorrentProtocolHandshake(infoHash, c.peerID)
+	handshakeBytes := initHandshakeMsg.SerializePeerHandshake()
 
-	// attempt to connect, 5 second timeout
+	// Establish TCP connection with a 5-second timeout.
 	conn, err := net.DialTimeout("tcp", peer.Address(), 5*time.Second)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to connect to peer: %w", err)
 	}
-	defer conn.Close()
 
-	// send init msg
-	conn.Write(initHandshakeMsg.SerializePeerHandshake())
+	// Ensure connection is closed if anything fails.
+	success := false
+	defer func() {
+		if !success {
+			conn.Close()
+		}
+	}()
 
-	// wait for a response 5 second timeout
+	// Send initial handshake.
+	conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 
-	readBuf := make([]byte, 1024)
+	_, err = conn.Write(handshakeBytes)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send handshake: %w", err)
+	}
+
+	// Read exactly 68 bytes for the peer handshake.
+	var response [68]byte
+
 	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	n, err := conn.Read(readBuf)
+
+	_, err = io.ReadFull(conn, response[:])
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to read peer handshake: %w", err)
 	}
 
-	if n != 68 {
-		return nil, fmt.Errorf("number of bytes returned is not 68, the length of the expected response instead its %d", n)
-	}
-
-	peerHandshakeResponse, err := peers.DeserializePeerHandshake([68]byte(readBuf))
+	// Deserialize handshake.
+	peerHandshakeResponse, err := peers.DeserializePeerHandshake(response)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to deserialize peer handshake: %w", err)
 	}
 
+	// Validate info hash.
 	if peerHandshakeResponse.InfoHash != infoHash {
-		return nil, fmt.Errorf("the infohash returned in the handshake are not equivilant, expected %x, got %x", infoHash, peerHandshakeResponse.InfoHash)
+		return nil, fmt.Errorf(
+			"peer returned incorrect infohash: expected %x, got %x",
+			infoHash,
+			peerHandshakeResponse.InfoHash,
+		)
 	}
 
-	return nil, nil
+	// Convert connection to TCP connection.
+	tcpConn, ok := conn.(*net.TCPConn)
+	if !ok {
+		return nil, fmt.Errorf("expected *net.TCPConn, got %T", conn)
+	}
+
+	// Clear deadlines so subsequent peer communication isn't affected.
+	if err := tcpConn.SetDeadline(time.Time{}); err != nil {
+		return nil, fmt.Errorf("failed to clear connection deadlines: %w", err)
+	}
+
+	success = true
+	return tcpConn, nil
 }
 
-// genertic func that sends a message to a url over udp and waits 5s for a response and returns it
+// sendAndRecvUDP is a generic function that sends a message to
+// a url over udp and waits 5s for a response and returns it
+// uses OS given free port and uses hosts network IPv4
 func sendAndRecvUDP(udpURL *url.URL, msg []byte) ([]byte, error) {
 	// get address
 	raddr, err := net.ResolveUDPAddr("udp", udpURL.Host)
@@ -384,8 +427,19 @@ func sendAndRecvUDP(udpURL *url.URL, msg []byte) ([]byte, error) {
 	return buf[:n], nil
 }
 
+// helpers
+
 func randomUint32() uint32 {
 	var b [4]byte
 	rand.Read(b[:])
 	return binary.BigEndian.Uint32(b[:])
+}
+
+func random20Bytes() [20]byte {
+	var b [20]byte
+	_, err := rand.Read(b[:])
+	if err != nil {
+		panic("random 20 bytes panic")
+	}
+	return b
 }
