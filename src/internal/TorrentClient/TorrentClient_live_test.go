@@ -1,4 +1,10 @@
 package torrentclient
+// this test file only contains live test and should
+// be treated as E2E test environment tests
+// these files should be skipped on CI/CD, using the filter command
+//
+//  `go test -v -skip '(?i)live' ./... | nvim - `
+
 
 import (
 	"fmt"
@@ -15,7 +21,7 @@ import (
 	utils "github.com/firozt/go-torrent/src/internal/Utils"
 )
 
-func TestHandleHTTPScheme(t *testing.T) {
+func TestHandleHTTPSchemeLive(t *testing.T) {
 	type TestCase struct {
 		testname    string
 		input       string // tobe converted to url obj
@@ -93,7 +99,7 @@ func TestHandleHTTPScheme(t *testing.T) {
 	}
 }
 
-func TestHTTPURLSchemeSlowServer(t *testing.T) {
+func TestHTTPURLSchemeSlowServerLive(t *testing.T) {
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(200 * time.Millisecond)
@@ -155,7 +161,7 @@ func TestHTTPURLSchemeSlowServer(t *testing.T) {
 // }
 //
 
-func TestUDPHandshake(t *testing.T) {
+func TestUDPHandshakeLive(t *testing.T) {
 	type Input struct {
 		url         string
 		torrentFile torrent.TorrentFile
@@ -232,7 +238,7 @@ func TestUDPHandshake(t *testing.T) {
 	}
 }
 
-func TestTorrent(t *testing.T) {
+func TestTorrentLive(t *testing.T) {
 
 	tclient := NewTorrentClient(12345)
 	t.Run("sanity check", func(t *testing.T) {
@@ -278,7 +284,7 @@ func TestTorrent(t *testing.T) {
 	})
 }
 
-func TestPeerHandshake(t *testing.T) {
+func TestPeerHandshakeLive(t *testing.T) {
 	type TestInput struct {
 		peer     peers.Peer
 		infoHash [20]byte

@@ -26,7 +26,7 @@ type TrackerResponse struct {
 }
 
 
-// GetPeers gets peers and if non existant will generate from raw peers
+// gets peers and if non existant will generate from raw peers
 // May return a raw peers does not exist error
 func (t *TrackerResponse) GetPeers() (*[]peers.Peer, error) {
 

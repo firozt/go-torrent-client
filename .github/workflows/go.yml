@@ -19,4 +19,6 @@ jobs:
       
       - name: Run all tests
         working-directory: .
-        run: go test -v ./...
+        # skips live tests
+        run: go test -v -skip '(?i)live' ./...
+
