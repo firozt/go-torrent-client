@@ -4,9 +4,11 @@ package peers
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"sync"
+	"time"
 )
 
 // Peer represents a Peer recieved from a tracking serverm
@@ -59,6 +61,17 @@ func MakePeer(peerBlob []byte) ([]Peer, error) {
 	return res, nil
 }
 
+// directly create a peer ignoring all restraints
+// used mostly for tests
+// WARNING: USE AT YOUR OWN DISCREATION, WILL MOST LIKELY CAUSE ISSUES
+func NewPeer(ip net.IP, port uint16, peerId [20]byte) Peer {
+	return Peer{
+		ipv4Addr: ip,
+		port: port,
+		PeerID: peerId,
+	}
+}
+
 func (p Peer) IP() net.IP {
 	return p.ipv4Addr
 }
@@ -99,6 +112,85 @@ func NewBitTorrentProtocolHandshake(infoHash, peerID [20]byte) *PeerHandshake {
 		PeerID:       peerID,
 	}
 }
+
+
+// PeerHandshakeProtocol attempts to establish a connection to a peer using
+// the BitTorrent peer wire protocol over TCP.
+func (peer Peer) PeerHandshakeProtocol(infoHash [20]byte, clientID [20]byte) (*net.TCPConn, error) {
+	if len(peer.IP()) == 0 || peer.Port() == 0 {
+		return nil, fmt.Errorf("peer is malformed - %s", peer.Address())
+	}
+
+	// Build initial handshake message.
+	initHandshakeMsg := NewBitTorrentProtocolHandshake(infoHash,clientID)
+	handshakeBytes := initHandshakeMsg.SerializePeerHandshake()
+
+	// Establish TCP connection with a 5-second timeout.
+	conn, err := net.DialTimeout("tcp", peer.Address(), 5*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect to peer: %w", err)
+	}
+
+	// Ensure connection is closed if anything fails.
+	success := false
+	defer func() {
+		if !success {
+			conn.Close()
+		}
+	}()
+
+	// Send initial handshake.
+	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return nil, fmt.Errorf("failed to set handshake write deadline: %w", err)
+	}
+
+	_, err = conn.Write(handshakeBytes)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send handshake: %w", err)
+	}
+
+	// Read exactly 68 bytes for the peer handshake.
+	var response [68]byte
+
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return nil, fmt.Errorf("failed to set handshake read deadline: %w", err)
+	}
+
+	_, err = io.ReadFull(conn, response[:])
+	if err != nil {
+		return nil, fmt.Errorf("failed to read peer handshake: %w", err)
+	}
+
+	// Deserialize handshake.
+	peerHandshakeResponse, err := DeserializePeerHandshake(response)
+	if err != nil {
+		return nil, fmt.Errorf("failed to deserialize peer handshake: %w", err)
+	}
+
+	// Validate info hash.
+	if peerHandshakeResponse.InfoHash != infoHash {
+		return nil, fmt.Errorf(
+			"peer returned incorrect infohash: expected %x, got %x",
+			infoHash,
+			peerHandshakeResponse.InfoHash,
+		)
+	}
+
+	// Convert connection to TCP connection.
+	tcpConn, ok := conn.(*net.TCPConn)
+	if !ok {
+		return nil, fmt.Errorf("expected *net.TCPConn, got %T", conn)
+	}
+
+	// Clear deadlines so subsequent peer communication isn't affected.
+	if err := tcpConn.SetDeadline(time.Time{}); err != nil {
+		return nil, fmt.Errorf("failed to clear connection deadlines: %w", err)
+	}
+
+	success = true
+	return tcpConn, nil
+}
+
 
 // SerializePeerHandshake builds the message defined in the bittorrent spec for initialising a peer connection
 // message structure -> <strlen uint8><pstr 19byte><reserved 8 bytes><info_hash 20 bytes><peer_id 20 bytes>
@@ -234,3 +326,6 @@ func (pc PeerConn) readLoop() {
 func (pc PeerConn) writeLoop() {
 
 }
+
+
+

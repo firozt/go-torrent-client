@@ -12,6 +12,7 @@ import (
 	peers "github.com/firozt/go-torrent/src/internal/Peers"
 	torrent "github.com/firozt/go-torrent/src/internal/Torrent"
 	tracker "github.com/firozt/go-torrent/src/internal/Tracker"
+	utils "github.com/firozt/go-torrent/src/internal/Utils"
 )
 
 func TestHandleHTTPScheme(t *testing.T) {
@@ -172,13 +173,6 @@ func TestUDPHandshake(t *testing.T) {
 			input: Input{
 				url: "udp://tracker.opentrackr.org:1337/announce",
 				torrentFile: torrent.TorrentFile{
-					InfoHash: [20]byte{
-						0x12, 0x34, 0x56, 0x78,
-						0x9a, 0xbc, 0xde, 0xf0,
-						0x11, 0x22, 0x33, 0x44,
-						0x55, 0x66, 0x77, 0x88,
-						0x99, 0xaa, 0xbb, 0xcc,
-					},
 				},
 			},
 
@@ -187,25 +181,12 @@ func TestUDPHandshake(t *testing.T) {
 				FailureReason: "Your client forgot to send your torrent's info_hash. Please upgrade your client.",
 			},
 		},
-		{
-			testname: "ubuntu torrent - successful UDP handshake",
+		{ // sanity check passing
+			testname: "big-buck-bunny info hash",
 			input: Input{
-				url: "udp://tracker.leechers-paradise.org:6969", //big-buck-bunny.torrent
+				url: "udp://tracker.opentrackr.org:1337/announce", //big-buck-bunny.torrent
 				torrentFile: torrent.TorrentFile{
-					// InfoHash: [20]byte{
-					// 	0xb4, 0x51, 0x2d, 0x64,
-					// 	0x66, 0x7b, 0xf4, 0x90,
-					// 	0x1d, 0x7a, 0xc0, 0xf5,
-					// 	0xcf, 0x5b, 0xa6, 0x28,
-					// 	0xc1, 0x68, 0x2f, 0x5a,
-					// },
-					InfoHash: [20]byte{
-						0xdd, 0x82, 0x55, 0xec,
-						0xdc, 0x7c, 0xa5, 0x5f,
-						0xb0, 0xbb, 0xf8, 0x13,
-						0x23, 0xd8, 0x70, 0x62,
-						0xdb, 0x1f, 0x6d, 0x1c,
-					},
+					InfoHash: utils.HexStrToInfoHash("dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c"),
 				},
 			},
 
@@ -229,6 +210,9 @@ func TestUDPHandshake(t *testing.T) {
 				t.Errorf("got unexptected error, %+v", err)
 			}
 			fmt.Printf("[TEST]: got -> %+v\n", got)
+			if got == nil {
+				t.Error("tracker response is nil")
+			}
 			peers, errp := got.GetPeers()
 			if errp != nil {
 				t.Errorf("peers err, %+v", errp)
@@ -317,10 +301,9 @@ func TestPeerHandshake(t *testing.T) {
 		// },
 	}
 
-	tclient := NewTorrentClient(12345)
 	for _, tc := range testcases {
 		t.Run(tc.testname, func(t *testing.T) {
-			got, err := tclient.PeerHandshakeProtocol(tc.input.peer, tc.input.infoHash)
+			got, err := tc.input.peer.PeerHandshakeProtocol(tc.input.infoHash, [20]byte{})
 
 			if tc.throwsErr && err == nil {
 				t.Errorf("Expected an error however recieved none")

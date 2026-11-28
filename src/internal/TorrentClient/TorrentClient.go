@@ -4,11 +4,8 @@ package torrentclient
 import (
 	"bufio"
 	"bytes"
-	"crypto/rand"
 	"encoding/binary"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"time"
@@ -17,6 +14,7 @@ import (
 	peers "github.com/firozt/go-torrent/src/internal/Peers"
 	torrent "github.com/firozt/go-torrent/src/internal/Torrent"
 	tracker "github.com/firozt/go-torrent/src/internal/Tracker"
+	utils "github.com/firozt/go-torrent/src/internal/Utils"
 )
 
 // ========== Struct Defs =========== //
@@ -38,13 +36,13 @@ type TorrentClient struct {
 
 func NewTorrentClient(port uint16) *TorrentClient {
 	return &TorrentClient{
-		peerID:      random20Bytes(),
+		peerID:      utils.Random20Bytes(),
 		port:        port,
 		uploaded:    0,
 		downloaded:  0,
 		left:        0,
 		activePeers: []peers.Peer{},
-		key:         randomUint32(),
+		key:         utils.RandomUint32(),
 		// RateLimitUp:
 		// RateLimitDown:
 	}
@@ -82,7 +80,7 @@ func (t *TorrentClient) StartTorrent(torrentfile torrent.TorrentFile) {
 	var peerConns []*peers.PeerConn
 
 	for _, p := range *peerlist {
-		conn, err := t.PeerHandshakeProtocol(p,torrentfile.InfoHash)
+		conn, err := p.PeerHandshakeProtocol(torrentfile.InfoHash, [20]byte{})
 
 		if err != nil {
 			fmt.Printf("[LOGS] peer %s timed out while attempting to connect -> %+v\n", p.Address(), err)
@@ -201,7 +199,7 @@ func (t TorrentClient) sendAnnounceReq(udpURL *url.URL, connectionID uint64, tor
 		return nil, fmt.Errorf("url scheme is not udp instead is %s ", udpURL.Host)
 	}
 
-	transactionID := randomUint32()
+	transactionID := utils.RandomUint32()
 
 	// Build announce packet
 	buf := new(bytes.Buffer)
@@ -237,7 +235,7 @@ func (t TorrentClient) sendAnnounceReq(udpURL *url.URL, connectionID uint64, tor
 	binary.Write(buf, binary.BigEndian, uint32(0))
 
 	// key (random)
-	binary.Write(buf, binary.BigEndian, randomUint32())
+	binary.Write(buf, binary.BigEndian, utils.RandomUint32())
 
 	// num_want = -1
 	binary.Write(buf, binary.BigEndian, int32(-1))
@@ -245,7 +243,7 @@ func (t TorrentClient) sendAnnounceReq(udpURL *url.URL, connectionID uint64, tor
 	// port
 	binary.Write(buf, binary.BigEndian, uint16(t.port))
 
-	resp, err := sendAndRecvUDP(udpURL, buf.Bytes())
+	resp, err := utils.SendAndRecvUDP(udpURL, buf.Bytes())
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +294,7 @@ func (t TorrentClient) sendConnectUDPReq(udpURL *url.URL) (uint64, error) {
 	// build connect connectMsg
 	connectMsg, transactionID := tracker.NewUDPConnectRequest()
 
-	response, err := sendAndRecvUDP(udpURL, connectMsg.Serialize())
+	response, err := utils.SendAndRecvUDP(udpURL, connectMsg.Serialize())
 
 	if err != nil {
 		return 0, err
@@ -315,131 +313,3 @@ func (t TorrentClient) sendConnectUDPReq(udpURL *url.URL) (uint64, error) {
 
 }
 
-// PeerHandshakeProtocol attempts to establish a connection to a peer using
-// the BitTorrent peer wire protocol over TCP.
-func (c TorrentClient) PeerHandshakeProtocol(peer peers.Peer, infoHash [20]byte) (*net.TCPConn, error) {
-	if len(peer.IP()) == 0 || peer.Port() == 0 {
-		return nil, fmt.Errorf("peer is malformed - %s", peer.Address())
-	}
-
-	// Build initial handshake message.
-	initHandshakeMsg := peers.NewBitTorrentProtocolHandshake(infoHash, c.peerID)
-	handshakeBytes := initHandshakeMsg.SerializePeerHandshake()
-
-	// Establish TCP connection with a 5-second timeout.
-	conn, err := net.DialTimeout("tcp", peer.Address(), 5*time.Second)
-	if err != nil {
-		return nil, fmt.Errorf("failed to connect to peer: %w", err)
-	}
-
-	// Ensure connection is closed if anything fails.
-	success := false
-	defer func() {
-		if !success {
-			conn.Close()
-		}
-	}()
-
-	// Send initial handshake.
-	conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-
-	_, err = conn.Write(handshakeBytes)
-	if err != nil {
-		return nil, fmt.Errorf("failed to send handshake: %w", err)
-	}
-
-	// Read exactly 68 bytes for the peer handshake.
-	var response [68]byte
-
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-
-	_, err = io.ReadFull(conn, response[:])
-	if err != nil {
-		return nil, fmt.Errorf("failed to read peer handshake: %w", err)
-	}
-
-	// Deserialize handshake.
-	peerHandshakeResponse, err := peers.DeserializePeerHandshake(response)
-	if err != nil {
-		return nil, fmt.Errorf("failed to deserialize peer handshake: %w", err)
-	}
-
-	// Validate info hash.
-	if peerHandshakeResponse.InfoHash != infoHash {
-		return nil, fmt.Errorf(
-			"peer returned incorrect infohash: expected %x, got %x",
-			infoHash,
-			peerHandshakeResponse.InfoHash,
-		)
-	}
-
-	// Convert connection to TCP connection.
-	tcpConn, ok := conn.(*net.TCPConn)
-	if !ok {
-		return nil, fmt.Errorf("expected *net.TCPConn, got %T", conn)
-	}
-
-	// Clear deadlines so subsequent peer communication isn't affected.
-	if err := tcpConn.SetDeadline(time.Time{}); err != nil {
-		return nil, fmt.Errorf("failed to clear connection deadlines: %w", err)
-	}
-
-	success = true
-	return tcpConn, nil
-}
-
-// sendAndRecvUDP is a generic function that sends a message to
-// a url over udp and waits 5s for a response and returns it
-// uses OS given free port and uses hosts network IPv4
-func sendAndRecvUDP(udpURL *url.URL, msg []byte) ([]byte, error) {
-	// get address
-	raddr, err := net.ResolveUDPAddr("udp", udpURL.Host)
-	if err != nil {
-		return nil, err
-	}
-
-	// start up a socket to send the mesage
-	conn, err := net.DialUDP("udp", nil, raddr)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-
-	// listen on the socket for a response
-	_, err = conn.Write(msg)
-	if err != nil {
-		return nil, err
-	}
-
-	// add a timeout of 5s
-	err = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if err != nil {
-		return nil, err
-	}
-
-	// read response
-	buf := make([]byte, 2048)
-	n, err := conn.Read(buf)
-	if err != nil {
-		return nil, err
-	}
-
-	return buf[:n], nil
-}
-
-// helpers
-
-func randomUint32() uint32 {
-	var b [4]byte
-	rand.Read(b[:])
-	return binary.BigEndian.Uint32(b[:])
-}
-
-func random20Bytes() [20]byte {
-	var b [20]byte
-	_, err := rand.Read(b[:])
-	if err != nil {
-		panic("random 20 bytes panic")
-	}
-	return b
-}
