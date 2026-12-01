@@ -1,0 +1,101 @@
+package peers
+
+import (
+	"fmt"
+	"net"
+)
+
+// this file defines all errors and error types specific for Peers
+// note NOT all errors peer throws may be defined here, buw
+// all errors defined here will be used in peers
+//
+// peers may throw generic IO/TCP/UDP errors etc or other shared errors
+
+var (
+	//  occurs when the compact peer list length is not a multiple of six bytes.
+	ErrInvalidPeerBlob = fmt.Errorf("invalid Peer Blob")
+
+	//  occurs when the peer has an empty IP address or a zero port.
+	ErrMalformedPeerMsg = fmt.Errorf("peer is malformed")
+
+	//  occurs when dialing the peer over TCP fails,
+	ErrFailedToConnectToPeerMsg = fmt.Errorf("failed to connect to peer")
+
+	// occurs when setting the connection's write deadline before sending the handshake fails.
+	ErrFailedToSetHandshakeWriteDeadlineMsg = fmt.Errorf("failed to set handshake write deadline")
+
+	//  occurs when writing the initial handshake fails, for example because the connection closes or the write deadline expires.
+	ErrFailedToSendHandshakeMsg = fmt.Errorf("failed to send handshake")
+
+	//  occurs when setting the connection's read deadline before receiving the peer's handshake fails.
+	ErrFailedToSetHandshakeReadDeadlineMsg = fmt.Errorf("failed to set handshake read deadline")
+
+	//  occurs when reading the full 68-byte reply fails, for example because the peer disconnects early or the read deadline expires.
+	ErrFailedToReadPeerHandshakeMsg = fmt.Errorf("failed to read peer handshake")
+
+	//  occurs when the received handshake fails validation of its protocol name length or protocol name.
+	ErrFailedToDeserializePeerHandshakeMsg = fmt.Errorf("failed to deserialize peer handshake")
+
+	//  occurs when the peer's handshake contains an info hash that differs from the requested torrent's info hash.
+	ErrIncorrectInfoHashMsg = fmt.Errorf("peer returned incorrect infohash")
+
+	//  occurs when the established connection is not a *net.TCPConn. This is a defensive check; dialing with the current "tcp" network returns that type.
+	ErrExpectedTCPConnMsg = fmt.Errorf("expected *net.TCPConn")
+
+	//  occurs when removing the read and write deadlines after a successful handshake fails.
+	ErrFailedToClearConnectionDeadlinesMsg = fmt.Errorf("failed to clear connection deadlines")
+
+	//  occurs when the handshake's protocol name length byte (StrLen) is not 19.
+	ErrInvalidHandshakeLengthMsg = fmt.Errorf("field StrLen is not 19")
+
+	//  occurs when the handshake's protocol name is not exactly "BitTorrent protocol".
+	ErrInvalidProtocolNameMsg = fmt.Errorf("protocol name is not 'BitTorrent protocol'")
+)
+
+func ErrMalformedPeer(address string) error {
+	return fmt.Errorf("%w - %s", ErrMalformedPeerMsg, address)
+}
+
+func ErrFailedToConnectToPeer(address string, err error) error {
+	return fmt.Errorf("%w - %s: %w", ErrFailedToConnectToPeerMsg, address, err)
+}
+
+func ErrFailedToSetHandshakeWriteDeadline(err error) error {
+	return fmt.Errorf("%w: %w", ErrFailedToSetHandshakeWriteDeadlineMsg, err)
+}
+
+func ErrFailedToSendHandshake(err error) error {
+	return fmt.Errorf("%w: %w", ErrFailedToSendHandshakeMsg, err)
+}
+
+func ErrFailedToSetHandshakeReadDeadline(err error) error {
+	return fmt.Errorf("%w: %w", ErrFailedToSetHandshakeReadDeadlineMsg, err)
+}
+
+func ErrFailedToReadPeerHandshake(err error) error {
+	return fmt.Errorf("%w: %w", ErrFailedToReadPeerHandshakeMsg, err)
+}
+
+func ErrFailedToDeserializePeerHandshake(err error) error {
+	return fmt.Errorf("%w: %w", ErrFailedToDeserializePeerHandshakeMsg, err)
+}
+
+func ErrIncorrectInfoHash(expected, got [20]byte) error {
+	return fmt.Errorf("%w: expected %x, got %x", ErrIncorrectInfoHashMsg, expected, got)
+}
+
+func ErrExpectedTCPConn(conn net.Conn) error {
+	return fmt.Errorf("%w, got %T", ErrExpectedTCPConnMsg, conn)
+}
+
+func ErrFailedToClearConnectionDeadlines(err error) error {
+	return fmt.Errorf("%w: %w", ErrFailedToClearConnectionDeadlinesMsg, err)
+}
+
+func ErrInvalidHandshakeLength(length uint8) error {
+	return fmt.Errorf("%w instead %d", ErrInvalidHandshakeLengthMsg, length)
+}
+
+func ErrInvalidProtocolName(name string) error {
+	return fmt.Errorf("%w instead is %s", ErrInvalidProtocolNameMsg, name)
+}

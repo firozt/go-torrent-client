@@ -1,4 +1,4 @@
-// torrent client mock tests
+// peer mock tests
 
 // This file runs tests for the peer communication side of the protocol
 // does not include bencode tests, those tests are located
@@ -12,11 +12,11 @@ package peers
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -87,7 +87,27 @@ func SetupPeerHandshake(T *testing.T, infohash [20]byte, clientId [20]byte) (net
 
 }
 
-// ================== TESTS ================ //
+// checks that the initial peer hello message is correct
+func verifyPeerHello(message [68]byte, infohash [20]byte, clientId [20]byte) error {
+	if message[0] != 19 || string(message[1:20]) != "BitTorrent protocol" {
+		return fmt.Errorf("unexpected handshake protocol: %q\n", message[:20])
+	}
+	if !bytes.Equal(message[28:48], infohash[:]) {
+		return fmt.Errorf("unexpected info hash: %x\n", message[28:48])
+	}
+	if !bytes.Equal(message[48:68], clientId[:]) {
+		return fmt.Errorf("unexpected client peer ID: %x\n", message[48:68])
+	}
+
+	return nil
+
+}
+
+// ============================= TESTS ============================= //
+
+// ==============================================================
+//                  PeerHandshakeProtocol tests
+// ==============================================================
 
 func TestPeerHandshakeMocked_HappyPath(T *testing.T) {
 	// setup state
@@ -102,15 +122,11 @@ func TestPeerHandshakeMocked_HappyPath(T *testing.T) {
 	if _, err := io.ReadFull(conn, request[:]); err != nil {
 		T.Fatal(err)
 	}
-	if request[0] != 19 || string(request[1:20]) != "BitTorrent protocol" {
-		T.Fatalf("unexpected handshake protocol: %q", request[:20])
+
+	if err := verifyPeerHello(request, infohash, clientID); err != nil {
+		T.Fatal(err)
 	}
-	if !bytes.Equal(request[28:48], infohash[:]) {
-		T.Fatalf("unexpected info hash: %x", request[28:48])
-	}
-	if !bytes.Equal(request[48:68], clientID[:]) {
-		T.Fatalf("unexpected client peer ID: %x", request[48:68])
-	}
+
 	fmt.Printf("[TEST] validated client handshake\n")
 
 	// The fake peer replies with the same info hash and its own peer ID.
@@ -139,10 +155,13 @@ func TestPeerHandshakeMocked_InvalidReply(T *testing.T) {
 	clientID := utils.Random20Bytes()
 	conn, result := SetupPeerHandshake(T, infohash, clientID)
 
-
 	// test logic
 	var request [68]byte
 	if _, err := io.ReadFull(conn, request[:]); err != nil {
+		T.Fatal(err)
+	}
+
+	if err := verifyPeerHello(request, infohash, clientID); err != nil {
 		T.Fatal(err)
 	}
 
@@ -159,7 +178,7 @@ func TestPeerHandshakeMocked_InvalidReply(T *testing.T) {
 		if err == nil {
 			T.Fatal("expected the client to reject the incorrect info hash")
 		}
-		if !strings.Contains(err.Error(), "incorrect infohash") {
+		if !errors.Is(err, ErrIncorrectInfoHashMsg) {
 			T.Fatalf("expected an info hash validation error, got: %v", err)
 		}
 		fmt.Printf("[TEST] client rejected invalid reply: %v\n", err)
@@ -175,6 +194,51 @@ func TestPeerHandshakeMocked_InvalidReply(T *testing.T) {
 	fmt.Printf("[TEST] confirmed client closed the connection\n")
 }
 
+func TestPeerHandshakeMocked_MalformedPeerHandhsakeRecieved(T *testing.T) {
+	// setup
+	infohash := [20]byte{1, 2, 3}
+	clientID := utils.Random20Bytes()
+	conn, result := SetupPeerHandshake(T, infohash, clientID)
+
+	var request [68]byte
+	if _, err := io.ReadFull(conn, request[:]); err != nil {
+		T.Fatal(err)
+	}
+
+	if err := verifyPeerHello(request, infohash, clientID); err != nil {
+		T.Fatal(err)
+	}
+
+	// test logic
+
+	// invert all bits (garbage response)
+	response := request
+	for i := range response {
+		response[i] = ^response[i]
+	}
+
+	fmt.Printf("[TEST] sending malformed response\n")
+	if _, err := io.Copy(conn, bytes.NewReader(response[:])); err != nil {
+		T.Fatal(err)
+	}
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, ErrFailedToDeserializePeerHandshakeMsg) {
+			T.Fatalf("expected a handshake deserialization error, got: %v", err)
+		}
+		if !errors.Is(err, ErrInvalidHandshakeLengthMsg) {
+			T.Fatalf("expected an invalid handshake length error, got: %v", err)
+		}
+		T.Logf("client rejected malformed handshake: %v", err)
+	case <-time.After(2 * time.Second):
+		T.Fatal("timed out waiting for handshake rejection")
+	}
+}
+
+// ==============================================================
+//                    MakePeer tests
+// ==============================================================
 
 func TestMakePeer(t *testing.T) {
 
@@ -182,7 +246,7 @@ func TestMakePeer(t *testing.T) {
 		testname    string
 		input       []byte
 		expected    []Peer
-		throwsError bool
+		expectedErr error
 	}
 
 	testcases := []TestCase{
@@ -198,7 +262,7 @@ func TestMakePeer(t *testing.T) {
 				{ipv4Addr: net.IP([]byte{0xC0, 0xA8, 0x01, 0x0A}), port: 51413},
 				{ipv4Addr: net.IP([]byte{0x08, 0x08, 0x08, 0x08}), port: 53},
 			},
-			throwsError: false,
+			expectedErr: nil,
 		},
 		{
 			testname: "valid single peer",
@@ -208,7 +272,7 @@ func TestMakePeer(t *testing.T) {
 			expected: []Peer{
 				{ipv4Addr: net.IP([]byte{0xAC, 0x10, 0x00, 0x02}), port: 8080},
 			},
-			throwsError: false,
+			expectedErr: nil,
 		},
 		{
 			testname: "invalid incomplete peer",
@@ -216,13 +280,13 @@ func TestMakePeer(t *testing.T) {
 				0x7F, 0x00, 0x00, 0x01, 0x1A, // only 5 bytes instead of 6
 			},
 			expected:    nil,
-			throwsError: true,
+			expectedErr: ErrInvalidPeerBlob,
 		},
 		{
 			testname:    "valid empty blob",
 			input:       []byte{},
 			expected:    []Peer{},
-			throwsError: false,
+			expectedErr: nil,
 		},
 		{
 			testname: "invalid length not multiple of 6",
@@ -231,7 +295,7 @@ func TestMakePeer(t *testing.T) {
 				0xC0, 0xA8, 0x01, // only 3 bytes → incomplete second peer
 			},
 			expected:    nil,
-			throwsError: true,
+			expectedErr: ErrInvalidPeerBlob,
 		},
 	}
 
@@ -239,12 +303,8 @@ func TestMakePeer(t *testing.T) {
 		t.Run(tc.testname, func(t *testing.T) {
 			got, gotErr := MakePeer(tc.input)
 
-			if gotErr != nil && !tc.throwsError {
-				t.Errorf("Got an unexpected error - %v", gotErr)
-			}
-
-			if gotErr == nil && tc.throwsError {
-				t.Error("Error was expected, recieved none")
+			if !errors.Is(gotErr, tc.expectedErr) {
+				t.Fatalf("expected error %v, got: %v", tc.expectedErr, gotErr)
 			}
 
 			if !reflect.DeepEqual(got, tc.expected) {
@@ -253,6 +313,10 @@ func TestMakePeer(t *testing.T) {
 		})
 	}
 }
+
+// ==============================================================
+//                    Serializing Tests
+// ==============================================================
 
 func TestSerialize(t *testing.T) {
 	type TestCase struct {
@@ -362,20 +426,31 @@ func TestSerialize(t *testing.T) {
 	}
 }
 
+// ==============================================================
+//                    Deserializing Tests
+// ==============================================================
+
 func TestDeserialize(t *testing.T) {
 	type TestCase struct {
-		testname  string
-		input     [68]byte
-		expected  *PeerHandshake
-		throwsErr bool
+		testname    string
+		input       [68]byte
+		expected    *PeerHandshake
+		expectedErr error
 	}
 
 	testcases := []TestCase{
 		{
-			testname:  "sanity check",
-			input:     [68]byte{},
-			expected:  &PeerHandshake{},
-			throwsErr: true, // not a peer response
+			testname:    "invalid protocol name length",
+			input:       [68]byte{},
+			expected:    nil,
+			expectedErr: ErrInvalidHandshakeLengthMsg,
+		},
+
+		{
+			testname:    "invalid protocol name",
+			input:       [68]byte{19}, // valid length byte, but an empty protocol name
+			expected:    nil,
+			expectedErr: ErrInvalidProtocolNameMsg,
 		},
 
 		{
@@ -389,7 +464,7 @@ func TestDeserialize(t *testing.T) {
 				StrLen:       19,
 				ProtocolName: "BitTorrent protocol",
 			},
-			throwsErr: false,
+			expectedErr: nil,
 		},
 
 		{
@@ -410,7 +485,7 @@ func TestDeserialize(t *testing.T) {
 					11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
 				},
 			},
-			throwsErr: false,
+			expectedErr: nil,
 		},
 
 		{
@@ -435,7 +510,7 @@ func TestDeserialize(t *testing.T) {
 					'9', '0', 'A', 'B',
 				},
 			},
-			throwsErr: false,
+			expectedErr: nil,
 		},
 	}
 
@@ -443,18 +518,8 @@ func TestDeserialize(t *testing.T) {
 		t.Run(tc.testname, func(t *testing.T) {
 			got, err := DeserializePeerHandshake(tc.input)
 
-			if tc.throwsErr && err == nil {
-				t.Errorf("Expeceted an error got none")
-				return
-			}
-
-			if !tc.throwsErr && err != nil {
-				t.Errorf("Unexpected error - %s", err)
-				return
-			}
-
-			if tc.throwsErr {
-				return
+			if !errors.Is(err, tc.expectedErr) {
+				t.Fatalf("expected error %v, got: %v", tc.expectedErr, err)
 			}
 
 			if !reflect.DeepEqual(got, tc.expected) {

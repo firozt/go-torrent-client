@@ -3,7 +3,6 @@ package peers
 
 import (
 	"encoding/binary"
-	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -20,9 +19,6 @@ type Peer struct {
 	port     uint16
 	PeerID   [20]byte
 }
-
-// ErrInvalidPeerBlob occurs when raw peer blob data is malformed
-var ErrInvalidPeerBlob = fmt.Errorf("invalid Peer Blob")
 
 // MakePeer parses a binary blob representing a list of peers.
 // Each peer is represented by 6 bytes in the following format:
@@ -67,8 +63,8 @@ func MakePeer(peerBlob []byte) ([]Peer, error) {
 func NewPeer(ip net.IP, port uint16, peerId [20]byte) Peer {
 	return Peer{
 		ipv4Addr: ip,
-		port: port,
-		PeerID: peerId,
+		port:     port,
+		PeerID:   peerId,
 	}
 }
 
@@ -113,22 +109,21 @@ func NewBitTorrentProtocolHandshake(infoHash, peerID [20]byte) *PeerHandshake {
 	}
 }
 
-
 // PeerHandshakeProtocol attempts to establish a connection to a peer using
 // the BitTorrent peer wire protocol over TCP.
 func (peer Peer) PeerHandshakeProtocol(infoHash [20]byte, clientID [20]byte) (*net.TCPConn, error) {
 	if len(peer.IP()) == 0 || peer.Port() == 0 {
-		return nil, fmt.Errorf("peer is malformed - %s", peer.Address())
+		return nil, ErrMalformedPeer(peer.Address())
 	}
 
 	// Build initial handshake message.
-	initHandshakeMsg := NewBitTorrentProtocolHandshake(infoHash,clientID)
+	initHandshakeMsg := NewBitTorrentProtocolHandshake(infoHash, clientID)
 	handshakeBytes := initHandshakeMsg.SerializePeerHandshake()
 
 	// Establish TCP connection with a 5-second timeout.
 	conn, err := net.DialTimeout("tcp", peer.Address(), 5*time.Second)
 	if err != nil {
-		return nil, fmt.Errorf("failed to connect to peer: %w", err)
+		return nil, ErrFailedToConnectToPeer(peer.Address(), err)
 	}
 
 	// Ensure connection is closed if anything fails.
@@ -141,56 +136,51 @@ func (peer Peer) PeerHandshakeProtocol(infoHash [20]byte, clientID [20]byte) (*n
 
 	// Send initial handshake.
 	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		return nil, fmt.Errorf("failed to set handshake write deadline: %w", err)
+		return nil, ErrFailedToSetHandshakeWriteDeadline(err)
 	}
 
 	_, err = conn.Write(handshakeBytes)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send handshake: %w", err)
+		return nil, ErrFailedToSendHandshake(err)
 	}
 
 	// Read exactly 68 bytes for the peer handshake.
 	var response [68]byte
 
 	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		return nil, fmt.Errorf("failed to set handshake read deadline: %w", err)
+		return nil, ErrFailedToSetHandshakeReadDeadline(err)
 	}
 
 	_, err = io.ReadFull(conn, response[:])
 	if err != nil {
-		return nil, fmt.Errorf("failed to read peer handshake: %w", err)
+		return nil, ErrFailedToReadPeerHandshake(err)
 	}
 
 	// Deserialize handshake.
 	peerHandshakeResponse, err := DeserializePeerHandshake(response)
 	if err != nil {
-		return nil, fmt.Errorf("failed to deserialize peer handshake: %w", err)
+		return nil, ErrFailedToDeserializePeerHandshake(err)
 	}
 
 	// Validate info hash.
 	if peerHandshakeResponse.InfoHash != infoHash {
-		return nil, fmt.Errorf(
-			"peer returned incorrect infohash: expected %x, got %x",
-			infoHash,
-			peerHandshakeResponse.InfoHash,
-		)
+		return nil, ErrIncorrectInfoHash(infoHash, peerHandshakeResponse.InfoHash)
 	}
 
 	// Convert connection to TCP connection.
 	tcpConn, ok := conn.(*net.TCPConn)
 	if !ok {
-		return nil, fmt.Errorf("expected *net.TCPConn, got %T", conn)
+		return nil, ErrExpectedTCPConn(conn)
 	}
 
 	// Clear deadlines so subsequent peer communication isn't affected.
 	if err := tcpConn.SetDeadline(time.Time{}); err != nil {
-		return nil, fmt.Errorf("failed to clear connection deadlines: %w", err)
+		return nil, ErrFailedToClearConnectionDeadlines(err)
 	}
 
 	success = true
 	return tcpConn, nil
 }
-
 
 // SerializePeerHandshake builds the message defined in the bittorrent spec for initialising a peer connection
 // message structure -> <strlen uint8><pstr 19byte><reserved 8 bytes><info_hash 20 bytes><peer_id 20 bytes>
@@ -230,11 +220,11 @@ func DeserializePeerHandshake(raw [68]byte) (*PeerHandshake, error) {
 
 	// validate fields
 	if msg.StrLen != 19 {
-		return nil, fmt.Errorf("field StrLen is not 19 instead %d", msg.StrLen)
+		return nil, ErrInvalidHandshakeLength(msg.StrLen)
 	}
 
 	if msg.ProtocolName != "BitTorrent protocol" {
-		return nil, fmt.Errorf("protocol name is not 'BitTorrent protocol' instead is %s", msg.ProtocolName)
+		return nil, ErrInvalidProtocolName(msg.ProtocolName)
 	}
 
 	return &msg, nil
@@ -259,16 +249,16 @@ const (
 type Bitfield []byte // alias type
 
 func (bf Bitfield) HasPiece(index int) bool {
-    byteIndex := index / 8
-    offset := index % 8
-    return bf[byteIndex]>>(7-offset)&1 != 0
+	byteIndex := index / 8
+	offset := index % 8
+	return bf[byteIndex]>>(7-offset)&1 != 0
 }
 
 // SetPiece sets a bit in the bitfield
 func (bf Bitfield) SetPiece(index int) {
-    byteIndex := index / 8
-    offset := index % 8
-    bf[byteIndex] |= 1 << (7 - offset)
+	byteIndex := index / 8
+	offset := index % 8
+	bf[byteIndex] |= 1 << (7 - offset)
 }
 
 // Message represents a message that is sent/recieved during p2p communications
@@ -286,14 +276,14 @@ type PeerConn struct {
 	bitfield    Bitfield // wrapper for []byte
 	AmChoked    bool
 	IsChoked    bool
-	sendQueue chan []byte // maybe a string?
+	sendQueue   chan []byte // maybe a string?
 }
 
 // client shared state that should always be thread safe!!
 type ClientSharedState struct {
-	wantQueue chan uint // piece index	
-	bitfield Bitfield
-	mutex sync.Mutex
+	wantQueue chan uint // piece index
+	bitfield  Bitfield
+	mutex     sync.Mutex
 }
 
 func MakePeerConn(peer Peer, conn net.Conn) *PeerConn {
@@ -303,10 +293,9 @@ func MakePeerConn(peer Peer, conn net.Conn) *PeerConn {
 		sendChannel: make(chan Message),
 		AmChoked:    true,
 		IsChoked:    true,
-		bitfield: Bitfield{},
+		bitfield:    Bitfield{},
 	}
 }
-
 
 func (pc PeerConn) StartLoop() {
 	defer pc.conn.Close() // close conn after loop ends
@@ -326,6 +315,3 @@ func (pc PeerConn) readLoop() {
 func (pc PeerConn) writeLoop() {
 
 }
-
-
-

@@ -121,3 +121,4 @@ func Random20Bytes() [20]byte {
 	}
 	return b
 }
+
