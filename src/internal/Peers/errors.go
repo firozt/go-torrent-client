@@ -50,6 +50,9 @@ var (
 
 	//  occurs when the handshake's protocol name is not exactly "BitTorrent protocol".
 	ErrInvalidProtocolNameMsg = fmt.Errorf("protocol name is not 'BitTorrent protocol'")
+
+	// occurs when the binary blob could not be turned into a valid peer message
+	ErrPeerMessageSerialization = fmt.Errorf("Could not serialize binary blob into a valid peer message")
 )
 
 func ErrMalformedPeer(address string) error {

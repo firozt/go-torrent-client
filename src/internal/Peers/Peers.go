@@ -111,9 +111,12 @@ func NewBitTorrentProtocolHandshake(infoHash, peerID [20]byte) *PeerHandshake {
 
 // PeerHandshakeProtocol attempts to establish a connection to a peer using
 // the BitTorrent peer wire protocol over TCP.
-func (peer Peer) PeerHandshakeProtocol(infoHash [20]byte, clientID [20]byte) (*net.TCPConn, error) {
+// If successfull will attempt a bittorrent handshake
+// And if that is succesfull will return the tcp conn object
+// TODO -> maybe return a PeerConn struct instead?
+func (peer Peer) PeerHandshakeProtocol(infoHash [20]byte, clientID [20]byte) (PeerConn, error) {
 	if len(peer.IP()) == 0 || peer.Port() == 0 {
-		return nil, ErrMalformedPeer(peer.Address())
+		return PeerConn{}, ErrMalformedPeer(peer.Address())
 	}
 
 	// Build initial handshake message.
@@ -123,7 +126,7 @@ func (peer Peer) PeerHandshakeProtocol(infoHash [20]byte, clientID [20]byte) (*n
 	// Establish TCP connection with a 5-second timeout.
 	conn, err := net.DialTimeout("tcp", peer.Address(), 5*time.Second)
 	if err != nil {
-		return nil, ErrFailedToConnectToPeer(peer.Address(), err)
+		return PeerConn{}, ErrFailedToConnectToPeer(peer.Address(), err)
 	}
 
 	// Ensure connection is closed if anything fails.
@@ -136,50 +139,51 @@ func (peer Peer) PeerHandshakeProtocol(infoHash [20]byte, clientID [20]byte) (*n
 
 	// Send initial handshake.
 	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		return nil, ErrFailedToSetHandshakeWriteDeadline(err)
+		return PeerConn{}, ErrFailedToSetHandshakeWriteDeadline(err)
 	}
 
 	_, err = conn.Write(handshakeBytes)
 	if err != nil {
-		return nil, ErrFailedToSendHandshake(err)
+		return PeerConn{}, ErrFailedToSendHandshake(err)
 	}
 
-	// Read exactly 68 bytes for the peer handshake.
+	// read exactly 68 bytes for the peer handshake.
 	var response [68]byte
 
 	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		return nil, ErrFailedToSetHandshakeReadDeadline(err)
+		return PeerConn{}, ErrFailedToSetHandshakeReadDeadline(err)
 	}
 
 	_, err = io.ReadFull(conn, response[:])
 	if err != nil {
-		return nil, ErrFailedToReadPeerHandshake(err)
+		return PeerConn{}, ErrFailedToReadPeerHandshake(err)
 	}
 
 	// Deserialize handshake.
 	peerHandshakeResponse, err := DeserializePeerHandshake(response)
 	if err != nil {
-		return nil, ErrFailedToDeserializePeerHandshake(err)
+		return PeerConn{}, ErrFailedToDeserializePeerHandshake(err)
 	}
 
 	// Validate info hash.
 	if peerHandshakeResponse.InfoHash != infoHash {
-		return nil, ErrIncorrectInfoHash(infoHash, peerHandshakeResponse.InfoHash)
+		return PeerConn{}, ErrIncorrectInfoHash(infoHash, peerHandshakeResponse.InfoHash)
 	}
 
 	// Convert connection to TCP connection.
 	tcpConn, ok := conn.(*net.TCPConn)
 	if !ok {
-		return nil, ErrExpectedTCPConn(conn)
+		return PeerConn{}, ErrExpectedTCPConn(conn)
 	}
 
 	// Clear deadlines so subsequent peer communication isn't affected.
 	if err := tcpConn.SetDeadline(time.Time{}); err != nil {
-		return nil, ErrFailedToClearConnectionDeadlines(err)
+		return PeerConn{}, ErrFailedToClearConnectionDeadlines(err)
 	}
+	
 
 	success = true
-	return tcpConn, nil
+	return MakePeerConn(peer,tcpConn), nil
 }
 
 // SerializePeerHandshake builds the message defined in the bittorrent spec for initialising a peer connection
@@ -262,18 +266,41 @@ func (bf Bitfield) SetPiece(index int) {
 }
 
 // Message represents a message that is sent/recieved during p2p communications
+// when sent it looks like:
+//
+// ================================================
+// ||  4 BYTES ||  1 BYTE  ||      N BYTES       ||
+// ================================================
+// ||  LENGTH  ||    ID    ||      PAYLOAD       ||
+// ================================================
+//
 type Message struct {
 	ID      messageID
 	Payload []byte
 }
 
+// deserializes a message struct into a binary blob
+// that has 4 bytes for length followed by 1 byte ID
+// and N bytes of payload data
+func (m Message) Deserialize() []byte {
+	// TODO
+	return nil
+}
+
+// Serializes byte data into a valid peer message
+// struct, validates length and returns serialization errors
+func SerializePeerMessage(messageBlob []byte) (Message, error) {
+	// TODO
+	return Message{}, nil
+}
+
 // PeerConn represents and manages the actual connection from a peer to another peer
 // connection must already be established
 type PeerConn struct {
-	peer        Peer
+	peer        Peer 
 	conn        net.Conn
 	sendChannel chan Message
-	bitfield    Bitfield // wrapper for []byte
+	bitfield    Bitfield 
 	AmChoked    bool
 	IsChoked    bool
 	sendQueue   chan []byte // maybe a string?
@@ -286,8 +313,8 @@ type ClientSharedState struct {
 	mutex     sync.Mutex
 }
 
-func MakePeerConn(peer Peer, conn net.Conn) *PeerConn {
-	return &PeerConn{
+func MakePeerConn(peer Peer, conn net.Conn) PeerConn {
+	return PeerConn{
 		peer:        peer,
 		conn:        conn,
 		sendChannel: make(chan Message),
@@ -297,20 +324,30 @@ func MakePeerConn(peer Peer, conn net.Conn) *PeerConn {
 	}
 }
 
-func (pc PeerConn) StartLoop() {
+func (pc PeerConn) SendBitfield(bitfield Bitfield) {
+	// TODO
+}
+
+func (pc PeerConn) StartLoop(bitfield Bitfield) {
 	defer pc.conn.Close() // close conn after loop ends
 
+	// send initial bitfield state
+
+	pc.SendBitfield(bitfield)
 	wg := sync.WaitGroup{}
 
-	wg.Go(pc.readLoop)
-	wg.Go(pc.writeLoop)
+	// wg.Go(pc.readLoop)
+	// wg.Go(pc.writeLoop)
 
 	wg.Wait()
 }
 
-func (pc PeerConn) readLoop() {
-
+func (pc PeerConn) SendMessage(message Message) {
+	// TODO
+	
 }
+
+
 
 func (pc PeerConn) writeLoop() {
 

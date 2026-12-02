@@ -62,11 +62,13 @@ func SetupPeerHandshake(T *testing.T, infohash [20]byte, clientId [20]byte) (net
 
 	// attempt to connect to test client on another thread
 	go func() {
-		conn, err := peer.PeerHandshakeProtocol(infohash, clientId)
-		if conn != nil {
-			conn.Close()
-		}
+		pc, err := peer.PeerHandshakeProtocol(infohash, clientId)
 		result <- err
+
+		if pc.conn != nil {
+			pc.conn.Close()
+		}
+
 	}()
 
 	// accept connection

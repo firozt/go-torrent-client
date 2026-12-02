@@ -52,11 +52,13 @@ func (t *TorrentClient) GetPeerStringID() string {
 	return string(t.peerID[:])
 }
 
+// START HERE -> starts the bittorrent process here given a torrentfile
 func (t *TorrentClient) StartTorrent(torrentfile torrent.TorrentFile) {
 
 	var trackerResponse *tracker.TrackerResponse
 	var err error
 
+	// contact trackers in tracker list
 	for _, tracker := range torrentfile.Announce {
 		trackerResponse, err = t.getTrackerResponse(tracker, &torrentfile)
 
@@ -65,31 +67,37 @@ func (t *TorrentClient) StartTorrent(torrentfile torrent.TorrentFile) {
 		}
 	}
 
+	// no trackers could be found
 	if trackerResponse == nil {
 		panic("No valid tracker annoucne responses")
 	}
 
 	peerlist, err := trackerResponse.GetPeers()
 
+	// no peers werer returned from trackerserver
 	if len(*peerlist) == 0 {
 		panic("No peers found")
 	}
 
 	// now we have peer list we can iterate over it and find valid activePeers
+	var peerConns []peers.PeerConn
 
-	var peerConns []*peers.PeerConn
-
+	// contact each peer
+	// TODO: do in parallel here instead of sequentially
 	for _, p := range *peerlist {
-		conn, err := p.PeerHandshakeProtocol(torrentfile.InfoHash, [20]byte{})
+		pc, err := p.PeerHandshakeProtocol(torrentfile.InfoHash, [20]byte{})
 
 		if err != nil {
 			fmt.Printf("[LOGS] peer %s timed out while attempting to connect -> %+v\n", p.Address(), err)
 			continue
 		}
 
+
+
 		// peer replied, make a conn
-		peerConns = append(peerConns,peers.MakePeerConn(p,conn) )
+		peerConns = append(peerConns,pc)
 		fmt.Printf("[LOGS] peer %s successfull handshake \n", p.Address())
+
 	}
 
 	fmt.Printf("[LOGS] succesfully connected to %d peers\n", len(peerConns))
