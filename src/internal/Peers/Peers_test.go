@@ -532,3 +532,147 @@ func TestDeserialize(t *testing.T) {
 	}
 
 }
+
+// ==============================================================
+//                 Deserializing Tests (Message)
+// ==============================================================
+
+func TestMessageDeserializingMessage(T *testing.T) {
+	type TestCase struct {
+		testname string
+		input    Message
+		expected []byte
+	}
+
+	testcases := []TestCase{
+		{
+			testname: "choke message has no payload",
+			input: Message{
+				ID:      MsgChoke,
+				Payload: nil,
+			},
+			expected: []byte{0, 0, 0, 1, 0},
+		},
+		{
+			testname: "choke message has empty payload",
+			input: Message{
+				ID:      MsgChoke,
+				Payload: []byte{},
+			},
+			expected: []byte{0, 0, 0, 1, 0},
+		},
+		{
+			testname: "unchoke message has no payload",
+			input:    Message{ID: MsgUnchoke},
+			expected: []byte{0, 0, 0, 1, 1},
+		},
+		{
+			testname: "interested message has no payload",
+			input:    Message{ID: MsgInterested},
+			expected: []byte{0, 0, 0, 1, 2},
+		},
+		{
+			testname: "not interested message has no payload",
+			input:    Message{ID: MsgNotInterested},
+			expected: []byte{0, 0, 0, 1, 3},
+		},
+		{
+			testname: "have message for piece 1234",
+			input: Message{
+				ID:      MsgHave,
+				Payload: utils.DecodeHexstrOrPanic("000004D2"),
+			},
+			expected: []byte{0, 0, 0, 5, 4, 0, 0, 4, 210},
+		},
+		{
+			testname: "have message for piece zero",
+			input: Message{
+				ID:      MsgHave,
+				Payload: []byte{0, 0, 0, 0},
+			},
+			expected: []byte{0, 0, 0, 5, 4, 0, 0, 0, 0},
+		},
+		{
+			testname: "bitfield preserves zero and set bits",
+			input: Message{
+				ID:      MsgBitfield,
+				Payload: []byte{0x00, 0xff},
+			},
+			expected: []byte{0, 0, 0, 3, 5, 0x00, 0xff},
+		},
+		{
+			testname: "request message with nonzero offset",
+			input: Message{
+				ID:      MsgRequest,
+				Payload: utils.DecodeHexstrOrPanic("000004D20000400000004000"),
+			},
+			expected: []byte{
+				0, 0, 0, 13, 6,
+				0, 0, 4, 210, // piece 1234
+				0, 0, 64, 0, // offset 16384
+				0, 0, 64, 0, // block length 16384
+			},
+		},
+		{
+			testname: "piece message preserves binary block data",
+			input: Message{
+				ID:      MsgPiece,
+				Payload: utils.DecodeHexstrOrPanic("000004D20000400000FF80"),
+			},
+			expected: []byte{
+				0, 0, 0, 12, 7,
+				0, 0, 4, 210, // piece 1234
+				0, 0, 64, 0, // offset 16384
+				0x00, 0xff, 0x80, // block data
+			},
+		},
+		{
+			testname: "cancel message matches requested block",
+			input: Message{
+				ID:      MsgCancel,
+				Payload: utils.DecodeHexstrOrPanic("000004D20000400000004000"),
+			},
+			expected: []byte{
+				0, 0, 0, 13, 8,
+				0, 0, 4, 210, // piece 1234
+				0, 0, 64, 0, // offset 16384
+				0, 0, 64, 0, // block length 16384
+			},
+		},
+		{
+			testname: "length 255 fits in one byte",
+			input: Message{
+				ID:      MsgBitfield,
+				Payload: bytes.Repeat([]byte{0xa5}, 254),
+			},
+			expected: append([]byte{0, 0, 0, 255, 5}, bytes.Repeat([]byte{0xa5}, 254)...),
+		},
+		{
+			testname: "length 256 uses big endian carry",
+			input: Message{
+				ID:      MsgBitfield,
+				Payload: bytes.Repeat([]byte{0xa5}, 255),
+			},
+			expected: append([]byte{0, 0, 1, 0, 5}, bytes.Repeat([]byte{0xa5}, 255)...),
+		},
+		{
+			testname: "length 257 uses both low bytes",
+			input: Message{
+				ID:      MsgBitfield,
+				Payload: bytes.Repeat([]byte{0xa5}, 256),
+			},
+			expected: append([]byte{0, 0, 1, 1, 5}, bytes.Repeat([]byte{0xa5}, 256)...),
+		},
+	}
+
+	for _, tc := range testcases {
+		T.Run(tc.testname, func(t *testing.T) {
+			got := tc.input.Deserialize()
+
+			if !bytes.Equal(got, tc.expected) {
+				t.Errorf("got:  % x\nwant: % x", got, tc.expected)
+			}
+		})
+	}
+
+}

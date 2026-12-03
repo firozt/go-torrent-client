@@ -113,7 +113,6 @@ func NewBitTorrentProtocolHandshake(infoHash, peerID [20]byte) *PeerHandshake {
 // the BitTorrent peer wire protocol over TCP.
 // If successfull will attempt a bittorrent handshake
 // And if that is succesfull will return the tcp conn object
-// TODO -> maybe return a PeerConn struct instead?
 func (peer Peer) PeerHandshakeProtocol(infoHash [20]byte, clientID [20]byte) (PeerConn, error) {
 	if len(peer.IP()) == 0 || peer.Port() == 0 {
 		return PeerConn{}, ErrMalformedPeer(peer.Address())
@@ -268,12 +267,15 @@ func (bf Bitfield) SetPiece(index int) {
 // Message represents a message that is sent/recieved during p2p communications
 // when sent it looks like:
 //
+// 0            4           5                     N
 // ================================================
 // ||  4 BYTES ||  1 BYTE  ||      N BYTES       ||
 // ================================================
 // ||  LENGTH  ||    ID    ||      PAYLOAD       ||
 // ================================================
 //
+// for simplicity within the struct length is ommited, however
+// is present when deserialized and validated when serialized
 type Message struct {
 	ID      messageID
 	Payload []byte
@@ -283,8 +285,21 @@ type Message struct {
 // that has 4 bytes for length followed by 1 byte ID
 // and N bytes of payload data
 func (m Message) Deserialize() []byte {
-	// TODO
-	return nil
+	lengthHeader := uint32(len(m.Payload) + 1) // length for entire packet
+
+	// create packet + 4 since we include length header here
+	deserializedMessage := make([]byte,lengthHeader+4)
+
+	// bytes 0->4 length header (uint32)
+	binary.BigEndian.PutUint32(deserializedMessage[:4],lengthHeader)
+
+	// bytes 4->5 ID (message ID)
+	deserializedMessage[4] = byte(m.ID)
+
+	// bytes 5+ -> Payload
+	copy(deserializedMessage[5:], m.Payload)
+
+	return deserializedMessage
 }
 
 // Serializes byte data into a valid peer message

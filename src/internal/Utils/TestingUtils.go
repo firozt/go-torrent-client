@@ -65,6 +65,16 @@ func HexStrToInfoHash(hexstr string) [20]byte {
 
 }
 
+// usefull for test fixtures
+func DecodeHexstrOrPanic(hexstr string) []byte {
+	val, err := hex.DecodeString(hexstr)
+	if err != nil {
+		panic(err)
+	}
+
+	return val
+}
+
 
 
 // SendAndRecvUDP is a generic function that sends a message to
