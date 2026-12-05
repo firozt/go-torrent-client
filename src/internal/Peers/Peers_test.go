@@ -539,9 +539,10 @@ func TestDeserialize(t *testing.T) {
 
 func TestMessageDeserializingMessage(T *testing.T) {
 	type TestCase struct {
-		testname string
-		input    Message
-		expected []byte
+		testname    string
+		input       Message
+		expected    []byte
+		expectedErr error
 	}
 
 	testcases := []TestCase{
@@ -575,6 +576,38 @@ func TestMessageDeserializingMessage(T *testing.T) {
 			testname: "not interested message has no payload",
 			input:    Message{ID: MsgNotInterested},
 			expected: []byte{0, 0, 0, 1, 3},
+		},
+		{
+			testname: "choke message rejects payload",
+			input: Message{
+				ID:      MsgChoke,
+				Payload: []byte{0},
+			},
+			expectedErr: ErrMessageContainsPaylod,
+		},
+		{
+			testname: "unchoke message rejects payload",
+			input: Message{
+				ID:      MsgUnchoke,
+				Payload: []byte{0},
+			},
+			expectedErr: ErrMessageContainsPaylod,
+		},
+		{
+			testname: "interested message rejects payload",
+			input: Message{
+				ID:      MsgInterested,
+				Payload: []byte{0},
+			},
+			expectedErr: ErrMessageContainsPaylod,
+		},
+		{
+			testname: "not interested message rejects payload",
+			input: Message{
+				ID:      MsgNotInterested,
+				Payload: []byte{0},
+			},
+			expectedErr: ErrMessageContainsPaylod,
 		},
 		{
 			testname: "have message for piece 1234",
@@ -667,7 +700,11 @@ func TestMessageDeserializingMessage(T *testing.T) {
 
 	for _, tc := range testcases {
 		T.Run(tc.testname, func(t *testing.T) {
-			got := tc.input.Deserialize()
+			got, err := tc.input.Deserialize()
+
+			if !errors.Is(err, tc.expectedErr) {
+				t.Fatalf("expected error %v, got: %v", tc.expectedErr, err)
+			}
 
 			if !bytes.Equal(got, tc.expected) {
 				t.Errorf("got:  % x\nwant: % x", got, tc.expected)

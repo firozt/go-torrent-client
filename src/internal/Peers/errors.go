@@ -11,6 +11,7 @@ import (
 //
 // peers may throw generic IO/TCP/UDP errors etc or other shared errors
 
+
 var (
 	//  occurs when the compact peer list length is not a multiple of six bytes.
 	ErrInvalidPeerBlob = fmt.Errorf("invalid Peer Blob")
@@ -53,6 +54,17 @@ var (
 
 	// occurs when the binary blob could not be turned into a valid peer message
 	ErrPeerMessageSerialization = fmt.Errorf("Could not serialize binary blob into a valid peer message")
+
+	// peer is too small to be serialized
+	ErrPeerMessageIsTooSmall = fmt.Errorf("the length of peer message is too small to be valid")
+
+	// payload exists with a no payload ID
+	ErrMessageContainsPaylod = fmt.Errorf("the peer message contains an ID that should not contain a payload, however a paylaod was given")
+
+	// payload length is not the actual length
+	ErrMessageLenIsNotAsAdvertised = fmt.Errorf("the length of the packet is not the same as the message legnth advertised")
+
+	ErrMessageIDIsNotValid = fmt.Errorf("received message ID is not valid, does not fall between 1->8")
 )
 
 func ErrMalformedPeer(address string) error {

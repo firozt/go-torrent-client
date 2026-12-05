@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -281,10 +282,26 @@ type Message struct {
 	Payload []byte
 }
 
+// validates that current message makes sense
+func (m Message) validateMessage() error {
+	// all the current message ID's that should not have any payload attatched to them
+	noPayloadIDs := []messageID{MsgChoke, MsgUnchoke, MsgInterested, MsgNotInterested}
+
+	if slices.Contains(noPayloadIDs, m.ID) && len(m.Payload) != 0 {
+		return ErrMessageContainsPaylod	
+	}
+
+	return nil
+}
+
 // deserializes a message struct into a binary blob
 // that has 4 bytes for length followed by 1 byte ID
 // and N bytes of payload data
-func (m Message) Deserialize() []byte {
+func (m Message) Deserialize() ([]byte, error) {
+	if err := m.validateMessage(); err != nil { 
+		return nil, err
+	}
+
 	lengthHeader := uint32(len(m.Payload) + 1) // length for entire packet
 
 	// create packet + 4 since we include length header here
@@ -299,14 +316,41 @@ func (m Message) Deserialize() []byte {
 	// bytes 5+ -> Payload
 	copy(deserializedMessage[5:], m.Payload)
 
-	return deserializedMessage
+	return deserializedMessage, nil
 }
 
 // Serializes byte data into a valid peer message
 // struct, validates length and returns serialization errors
 func SerializePeerMessage(messageBlob []byte) (Message, error) {
-	// TODO
-	return Message{}, nil
+	if len(messageBlob) < 5 {
+		return Message{}, ErrPeerMessageIsTooSmall
+	}
+	// check length header
+	lengthHeader := binary.BigEndian.Uint32(messageBlob[:4])
+
+	if (lengthHeader + 4)  != uint32(len(messageBlob)) {
+		return Message{}, ErrMessageLenIsNotAsAdvertised
+	}
+
+	var msgPayload []byte
+
+	if uint(messageBlob[4]) > 8 {
+		return Message{}, ErrMessageIDIsNotValid
+	}
+
+	msgID := messageID(messageBlob[4])
+
+	copy(msgPayload, messageBlob[5:])	
+
+	recievedMessage := Message{
+		ID: msgID,
+		Payload:  msgPayload,
+	}
+
+	if err := recievedMessage.validateMessage(); err != nil {
+		return recievedMessage, err
+	}
+	return recievedMessage ,nil
 }
 
 // PeerConn represents and manages the actual connection from a peer to another peer
