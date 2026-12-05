@@ -11,7 +11,6 @@ import (
 //
 // peers may throw generic IO/TCP/UDP errors etc or other shared errors
 
-
 var (
 	//  occurs when the compact peer list length is not a multiple of six bytes.
 	ErrInvalidPeerBlob = fmt.Errorf("invalid Peer Blob")
@@ -64,7 +63,22 @@ var (
 	// payload length is not the actual length
 	ErrMessageLenIsNotAsAdvertised = fmt.Errorf("the length of the packet is not the same as the message legnth advertised")
 
-	ErrMessageIDIsNotValid = fmt.Errorf("received message ID is not valid, does not fall between 1->8")
+	// Occurs when the message ID is outside the supported base protocol range 0-8.
+	ErrMessageIDIsNotValid = fmt.Errorf("received message ID is not valid, does not fall between 0->8")
+
+	ErrHaveMessageDoesNotHaveLengthFourPayload = fmt.Errorf("peer message does not have a payload length of four signifying piece index (max uint32)")
+
+	// Occurs when a bitfield does not have one bit per torrent piece, rounded up to whole bytes.
+	ErrBitfieldMessageInvalidPayloadLength = fmt.Errorf("bitfield payload length does not match the torrent piece count")
+
+	// Occurs when a request does not contain a four-byte index, offset, and block length.
+	ErrRequestMessageInvalidPayloadLength = fmt.Errorf("request payload length must be 12 bytes")
+
+	// Occurs when a cancel does not contain a four-byte index, offset, and block length.
+	ErrCancelMessageInvalidPayloadLength = fmt.Errorf("cancel payload length must be 12 bytes")
+
+	// Occurs when a piece lacks its four-byte index, four-byte offset, or block data.
+	ErrPieceMessagePayloadTooSmall = fmt.Errorf("piece payload length must be at least 9 bytes")
 )
 
 func ErrMalformedPeer(address string) error {

@@ -12,6 +12,7 @@ package peers
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -541,6 +542,7 @@ func TestMessageDeserializingMessage(T *testing.T) {
 	type TestCase struct {
 		testname    string
 		input       Message
+		pieceCount  uint32
 		expected    []byte
 		expectedErr error
 	}
@@ -626,7 +628,8 @@ func TestMessageDeserializingMessage(T *testing.T) {
 			expected: []byte{0, 0, 0, 5, 4, 0, 0, 0, 0},
 		},
 		{
-			testname: "bitfield preserves zero and set bits",
+			testname:   "bitfield preserves zero and set bits",
+			pieceCount: 16,
 			input: Message{
 				ID:      MsgBitfield,
 				Payload: []byte{0x00, 0xff},
@@ -673,7 +676,8 @@ func TestMessageDeserializingMessage(T *testing.T) {
 			},
 		},
 		{
-			testname: "length 255 fits in one byte",
+			testname:   "length 255 fits in one byte",
+			pieceCount: 2032,
 			input: Message{
 				ID:      MsgBitfield,
 				Payload: bytes.Repeat([]byte{0xa5}, 254),
@@ -681,7 +685,8 @@ func TestMessageDeserializingMessage(T *testing.T) {
 			expected: append([]byte{0, 0, 0, 255, 5}, bytes.Repeat([]byte{0xa5}, 254)...),
 		},
 		{
-			testname: "length 256 uses big endian carry",
+			testname:   "length 256 uses big endian carry",
+			pieceCount: 2040,
 			input: Message{
 				ID:      MsgBitfield,
 				Payload: bytes.Repeat([]byte{0xa5}, 255),
@@ -689,7 +694,8 @@ func TestMessageDeserializingMessage(T *testing.T) {
 			expected: append([]byte{0, 0, 1, 0, 5}, bytes.Repeat([]byte{0xa5}, 255)...),
 		},
 		{
-			testname: "length 257 uses both low bytes",
+			testname:   "length 257 uses both low bytes",
+			pieceCount: 2048,
 			input: Message{
 				ID:      MsgBitfield,
 				Payload: bytes.Repeat([]byte{0xa5}, 256),
@@ -700,7 +706,7 @@ func TestMessageDeserializingMessage(T *testing.T) {
 
 	for _, tc := range testcases {
 		T.Run(tc.testname, func(t *testing.T) {
-			got, err := tc.input.Deserialize()
+			got, err := tc.input.Deserialize(tc.pieceCount)
 
 			if !errors.Is(err, tc.expectedErr) {
 				t.Fatalf("expected error %v, got: %v", tc.expectedErr, err)
@@ -708,6 +714,199 @@ func TestMessageDeserializingMessage(T *testing.T) {
 
 			if !bytes.Equal(got, tc.expected) {
 				t.Errorf("got:  % x\nwant: % x", got, tc.expected)
+			}
+		})
+	}
+
+}
+
+func TestMessagePayloadValidation(t *testing.T) {
+	testcases := []struct {
+		name        string
+		id          messageID
+		payload     []byte
+		pieceCount  uint32
+		expectedErr error
+	}{
+		{name: "choke with payload", id: MsgChoke, payload: []byte{0}, expectedErr: ErrMessageContainsPaylod},
+		{name: "unchoke with payload", id: MsgUnchoke, payload: []byte{0}, expectedErr: ErrMessageContainsPaylod},
+		{name: "interested with payload", id: MsgInterested, payload: []byte{0}, expectedErr: ErrMessageContainsPaylod},
+		{name: "not interested with payload", id: MsgNotInterested, payload: []byte{0}, expectedErr: ErrMessageContainsPaylod},
+		{name: "have without payload", id: MsgHave, expectedErr: ErrHaveMessageDoesNotHaveLengthFourPayload},
+		{name: "have short payload", id: MsgHave, payload: make([]byte, 3), expectedErr: ErrHaveMessageDoesNotHaveLengthFourPayload},
+		{name: "have exact payload", id: MsgHave, payload: make([]byte, 4)},
+		{name: "have long payload", id: MsgHave, payload: make([]byte, 5), expectedErr: ErrHaveMessageDoesNotHaveLengthFourPayload},
+		{name: "request without payload", id: MsgRequest, expectedErr: ErrRequestMessageInvalidPayloadLength},
+		{name: "request short payload", id: MsgRequest, payload: make([]byte, 11), expectedErr: ErrRequestMessageInvalidPayloadLength},
+		{name: "request exact payload", id: MsgRequest, payload: utils.DecodeHexstrOrPanic("000000000000000000004000")},
+		{name: "request long payload", id: MsgRequest, payload: make([]byte, 13), expectedErr: ErrRequestMessageInvalidPayloadLength},
+		{name: "cancel without payload", id: MsgCancel, expectedErr: ErrCancelMessageInvalidPayloadLength},
+		{name: "cancel short payload", id: MsgCancel, payload: make([]byte, 11), expectedErr: ErrCancelMessageInvalidPayloadLength},
+		{name: "cancel exact payload", id: MsgCancel, payload: utils.DecodeHexstrOrPanic("000000000000000000004000")},
+		{name: "cancel long payload", id: MsgCancel, payload: make([]byte, 13), expectedErr: ErrCancelMessageInvalidPayloadLength},
+		{name: "piece without payload", id: MsgPiece, expectedErr: ErrPieceMessagePayloadTooSmall},
+		{name: "piece missing offset byte", id: MsgPiece, payload: make([]byte, 7), expectedErr: ErrPieceMessagePayloadTooSmall},
+		{name: "piece without block data", id: MsgPiece, payload: make([]byte, 8), expectedErr: ErrPieceMessagePayloadTooSmall},
+		{name: "piece with one byte of data", id: MsgPiece, payload: make([]byte, 9)},
+		{name: "piece with 16 KiB block", id: MsgPiece, payload: make([]byte, 8+16*1024)},
+		{name: "bitfield for zero pieces", id: MsgBitfield},
+		{name: "bitfield missing payload", id: MsgBitfield, pieceCount: 1, expectedErr: ErrBitfieldMessageInvalidPayloadLength},
+		{name: "bitfield for one piece", id: MsgBitfield, pieceCount: 1, payload: []byte{0x80}},
+		{name: "bitfield for eight pieces", id: MsgBitfield, pieceCount: 8, payload: []byte{0xff}},
+		{name: "bitfield for nine pieces rounds up", id: MsgBitfield, pieceCount: 9, payload: []byte{0xff, 0x80}},
+		{name: "bitfield short payload", id: MsgBitfield, pieceCount: 9, payload: []byte{0xff}, expectedErr: ErrBitfieldMessageInvalidPayloadLength},
+		{name: "bitfield long payload", id: MsgBitfield, pieceCount: 9, payload: []byte{0xff, 0x80, 0}, expectedErr: ErrBitfieldMessageInvalidPayloadLength},
+		{name: "bitfield piece count cannot wrap", id: MsgBitfield, pieceCount: ^uint32(0), expectedErr: ErrBitfieldMessageInvalidPayloadLength},
+		{name: "ID above supported range", id: messageID(9), expectedErr: ErrMessageIDIsNotValid},
+		{name: "maximum byte ID", id: messageID(255), expectedErr: ErrMessageIDIsNotValid},
+	}
+
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			message := Message{ID: tc.id, Payload: tc.payload}
+
+			t.Run("outgoing", func(t *testing.T) {
+				encoded, err := message.Deserialize(tc.pieceCount)
+				if !errors.Is(err, tc.expectedErr) {
+					t.Fatalf("expected error %v, got: %v", tc.expectedErr, err)
+				}
+				if err != nil && encoded != nil {
+					t.Fatalf("expected no encoded bytes on error, got: % x", encoded)
+				}
+			})
+
+			t.Run("incoming", func(t *testing.T) {
+				// Build a correctly framed packet independently of the encoder so
+				// invalid payloads can exercise the decoder's validation too.
+				packet := make([]byte, 5+len(tc.payload))
+				binary.BigEndian.PutUint32(packet[:4], uint32(1+len(tc.payload)))
+				packet[4] = byte(tc.id)
+				copy(packet[5:], tc.payload)
+
+				decoded, err := SerializePeerMessage(packet, tc.pieceCount)
+				if !errors.Is(err, tc.expectedErr) {
+					t.Fatalf("expected error %v, got: %v", tc.expectedErr, err)
+				}
+				if err != nil {
+					return
+				}
+				if decoded.ID != message.ID || !bytes.Equal(decoded.Payload, message.Payload) {
+					t.Fatalf("got %+v, want %+v", decoded, message)
+				}
+			})
+		})
+	}
+}
+
+func TestSerializePeerMessage(T *testing.T) {
+	type TestCase struct {
+		testname    string
+		input       []byte
+		pieceCount  uint32
+		expected    Message
+		expectedErr error
+	}
+
+	testcases := []TestCase{
+		{
+			testname: "serialize choke message",
+			input:    []byte{0, 0, 0, 1, 0},
+			expected: Message{
+				ID: MsgChoke,
+			},
+		},
+		{
+			// length of message is advertised as 1 (just the ID) but 2 bytes were given (1 for ID and 1 for payload)
+			testname:    "wrong advertised length",
+			input:       []byte{0, 0, 0, 1, 0, 0},
+			expectedErr: ErrMessageLenIsNotAsAdvertised,
+		},
+		{
+			testname: "serialize unchoke message",
+			input:    []byte{0, 0, 0, 1, 1},
+			expected: Message{
+				ID: MsgUnchoke,
+			},
+		},
+		{
+			testname: "serialize interested message",
+			input:    []byte{0, 0, 0, 1, 2},
+			expected: Message{
+				ID: MsgInterested,
+			},
+		},
+		{
+			testname: "serialize not interested message",
+			input:    []byte{0, 0, 0, 1, 3},
+			expected: Message{
+				ID: MsgNotInterested,
+			},
+		},
+		{
+			testname:   "serialize bitfield message",
+			input:      []byte{0, 0, 0, 3, 5, 0, 255},
+			pieceCount: 16,
+			expected: Message{
+				ID:      MsgBitfield,
+				Payload: []byte{0, 255},
+			},
+		},
+		{
+			testname: "serialize have message",
+			input:    []byte{0, 0, 0, 5, 4, 0, 0, 4, 210},
+			expected: Message{ID: MsgHave, Payload: []byte{0, 0, 4, 210}},
+		},
+		{
+			testname: "serialize request message",
+			input:    utils.DecodeHexstrOrPanic("0000000D06000004D20000400000004000"),
+			expected: Message{ID: MsgRequest, Payload: utils.DecodeHexstrOrPanic("000004D20000400000004000")},
+		},
+		{
+			testname: "serialize piece message",
+			input:    utils.DecodeHexstrOrPanic("0000000C07000004D20000400000FF80"),
+			expected: Message{ID: MsgPiece, Payload: utils.DecodeHexstrOrPanic("000004D20000400000FF80")},
+		},
+		{
+			testname: "serialize cancel message",
+			input:    utils.DecodeHexstrOrPanic("0000000D08000004D20000400000004000"),
+			expected: Message{ID: MsgCancel, Payload: utils.DecodeHexstrOrPanic("000004D20000400000004000")},
+		},
+		{
+			testname:    "empty message",
+			expectedErr: ErrPeerMessageIsTooSmall,
+		},
+		{
+			testname:    "truncated header",
+			input:       []byte{0, 0, 0},
+			expectedErr: ErrPeerMessageIsTooSmall,
+		},
+		{
+			testname:    "missing message ID",
+			input:       []byte{0, 0, 0, 1},
+			expectedErr: ErrPeerMessageIsTooSmall,
+		},
+		{
+			testname:    "advertised length exceeds message",
+			input:       []byte{0, 0, 0, 2, 0},
+			expectedErr: ErrMessageLenIsNotAsAdvertised,
+		},
+		{
+			testname:    "maximum advertised length cannot wrap",
+			input:       []byte{255, 255, 255, 255, 0},
+			expectedErr: ErrMessageLenIsNotAsAdvertised,
+		},
+	}
+
+	for _, tc := range testcases {
+		T.Run(tc.testname, func(t *testing.T) {
+			got, gotErr := SerializePeerMessage(tc.input, tc.pieceCount)
+
+			if !errors.Is(gotErr, tc.expectedErr) {
+				t.Fatalf("expected error %v, got: %v", tc.expectedErr, gotErr)
+			}
+
+			if !bytes.Equal(got.Payload, tc.expected.Payload) || got.ID != tc.expected.ID {
+				t.Fatalf("got output and want output were not the same\nGOT:\n%+v\nWANT:\n%+v\n", got, tc.expected)
 			}
 		})
 	}

@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
-	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -180,10 +179,9 @@ func (peer Peer) PeerHandshakeProtocol(infoHash [20]byte, clientID [20]byte) (Pe
 	if err := tcpConn.SetDeadline(time.Time{}); err != nil {
 		return PeerConn{}, ErrFailedToClearConnectionDeadlines(err)
 	}
-	
 
 	success = true
-	return MakePeerConn(peer,tcpConn), nil
+	return MakePeerConn(peer, tcpConn), nil
 }
 
 // SerializePeerHandshake builds the message defined in the bittorrent spec for initialising a peer connection
@@ -282,13 +280,36 @@ type Message struct {
 	Payload []byte
 }
 
-// validates that current message makes sense
-func (m Message) validateMessage() error {
-	// all the current message ID's that should not have any payload attatched to them
-	noPayloadIDs := []messageID{MsgChoke, MsgUnchoke, MsgInterested, MsgNotInterested}
-
-	if slices.Contains(noPayloadIDs, m.ID) && len(m.Payload) != 0 {
-		return ErrMessageContainsPaylod	
+// validateMessage checks payload lengths for the torrent's piece count.
+func (m Message) validateMessage(pieceCount uint32) error {
+	switch m.ID {
+	case MsgChoke, MsgUnchoke, MsgInterested, MsgNotInterested:
+		if len(m.Payload) != 0 {
+			return ErrMessageContainsPaylod
+		}
+	case MsgHave:
+		if len(m.Payload) != 4 {
+			return ErrHaveMessageDoesNotHaveLengthFourPayload
+		}
+	case MsgBitfield:
+		expectedLength := (uint64(pieceCount) + 7) / 8
+		if uint64(len(m.Payload)) != expectedLength {
+			return ErrBitfieldMessageInvalidPayloadLength
+		}
+	case MsgRequest:
+		if len(m.Payload) != 12 {
+			return ErrRequestMessageInvalidPayloadLength
+		}
+	case MsgCancel:
+		if len(m.Payload) != 12 {
+			return ErrCancelMessageInvalidPayloadLength
+		}
+	case MsgPiece:
+		if len(m.Payload) < 9 {
+			return ErrPieceMessagePayloadTooSmall
+		}
+	default:
+		return ErrMessageIDIsNotValid
 	}
 
 	return nil
@@ -297,18 +318,19 @@ func (m Message) validateMessage() error {
 // deserializes a message struct into a binary blob
 // that has 4 bytes for length followed by 1 byte ID
 // and N bytes of payload data
-func (m Message) Deserialize() ([]byte, error) {
-	if err := m.validateMessage(); err != nil { 
+// pieceCount is the torrent's total number of pieces, used to validate bitfield size.
+func (m Message) Deserialize(pieceCount uint32) ([]byte, error) {
+	if err := m.validateMessage(pieceCount); err != nil {
 		return nil, err
 	}
 
 	lengthHeader := uint32(len(m.Payload) + 1) // length for entire packet
 
 	// create packet + 4 since we include length header here
-	deserializedMessage := make([]byte,lengthHeader+4)
+	deserializedMessage := make([]byte, lengthHeader+4)
 
 	// bytes 0->4 length header (uint32)
-	binary.BigEndian.PutUint32(deserializedMessage[:4],lengthHeader)
+	binary.BigEndian.PutUint32(deserializedMessage[:4], lengthHeader)
 
 	// bytes 4->5 ID (message ID)
 	deserializedMessage[4] = byte(m.ID)
@@ -321,45 +343,41 @@ func (m Message) Deserialize() ([]byte, error) {
 
 // Serializes byte data into a valid peer message
 // struct, validates length and returns serialization errors
-func SerializePeerMessage(messageBlob []byte) (Message, error) {
+// pieceCount is the torrent's total number of pieces, used to validate bitfield size.
+func SerializePeerMessage(messageBlob []byte, pieceCount uint32) (Message, error) {
 	if len(messageBlob) < 5 {
 		return Message{}, ErrPeerMessageIsTooSmall
 	}
 	// check length header
 	lengthHeader := binary.BigEndian.Uint32(messageBlob[:4])
 
-	if (lengthHeader + 4)  != uint32(len(messageBlob)) {
+	if uint64(lengthHeader)+4 != uint64(len(messageBlob)) {
 		return Message{}, ErrMessageLenIsNotAsAdvertised
-	}
-
-	var msgPayload []byte
-
-	if uint(messageBlob[4]) > 8 {
-		return Message{}, ErrMessageIDIsNotValid
 	}
 
 	msgID := messageID(messageBlob[4])
 
-	copy(msgPayload, messageBlob[5:])	
+	msgPayload := make([]byte, len(messageBlob)-5)
+	copy(msgPayload, messageBlob[5:])
 
 	recievedMessage := Message{
-		ID: msgID,
-		Payload:  msgPayload,
+		ID:      msgID,
+		Payload: msgPayload,
 	}
 
-	if err := recievedMessage.validateMessage(); err != nil {
-		return recievedMessage, err
+	if err := recievedMessage.validateMessage(pieceCount); err != nil {
+		return Message{}, err
 	}
-	return recievedMessage ,nil
+	return recievedMessage, nil
 }
 
 // PeerConn represents and manages the actual connection from a peer to another peer
 // connection must already be established
 type PeerConn struct {
-	peer        Peer 
+	peer        Peer
 	conn        net.Conn
 	sendChannel chan Message
-	bitfield    Bitfield 
+	bitfield    Bitfield
 	AmChoked    bool
 	IsChoked    bool
 	sendQueue   chan []byte // maybe a string?
@@ -403,10 +421,8 @@ func (pc PeerConn) StartLoop(bitfield Bitfield) {
 
 func (pc PeerConn) SendMessage(message Message) {
 	// TODO
-	
+
 }
-
-
 
 func (pc PeerConn) writeLoop() {
 
