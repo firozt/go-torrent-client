@@ -55,7 +55,7 @@ func attatchClient(T *testing.T) (*net.TCPListener, Peer) {
 	return listener, peer
 }
 
-func SetupPeerHandshake(T *testing.T, infohash [20]byte, clientId [20]byte) (net.Conn, chan error) {
+func SetupPeerHandshake(T *testing.T, infohash [20]byte, clientId [20]byte, pieceCount uint32) (net.Conn, chan error) {
 	T.Helper()
 
 	listener, peer := attatchClient(T)
@@ -63,7 +63,7 @@ func SetupPeerHandshake(T *testing.T, infohash [20]byte, clientId [20]byte) (net
 
 	// attempt to connect to test client on another thread
 	go func() {
-		pc, err := peer.PeerHandshakeProtocol(infohash, clientId)
+		pc, err := peer.PeerHandshakeProtocol(infohash, clientId, pieceCount)
 		result <- err
 
 		if pc.conn != nil {
@@ -116,8 +116,9 @@ func TestPeerHandshakeMocked_HappyPath(T *testing.T) {
 	// setup state
 	infohash := utils.HexStrToInfoHash("dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c")
 	clientID := utils.Random20Bytes()
+	const pieceCount uint32 = 10
 
-	conn, result := SetupPeerHandshake(T, infohash, clientID)
+	conn, result := SetupPeerHandshake(T, infohash, clientID, pieceCount)
 
 	// test logic
 
@@ -156,7 +157,8 @@ func TestPeerHandshakeMocked_InvalidReply(T *testing.T) {
 	// setup
 	infohash := [20]byte{1, 2, 3}
 	clientID := utils.Random20Bytes()
-	conn, result := SetupPeerHandshake(T, infohash, clientID)
+	const pieceCount uint32 = 10
+	conn, result := SetupPeerHandshake(T, infohash, clientID, pieceCount)
 
 	// test logic
 	var request [68]byte
@@ -201,7 +203,8 @@ func TestPeerHandshakeMocked_MalformedPeerHandhsakeRecieved(T *testing.T) {
 	// setup
 	infohash := [20]byte{1, 2, 3}
 	clientID := utils.Random20Bytes()
-	conn, result := SetupPeerHandshake(T, infohash, clientID)
+	const pieceCount uint32 = 10
+	conn, result := SetupPeerHandshake(T, infohash, clientID, pieceCount)
 
 	var request [68]byte
 	if _, err := io.ReadFull(conn, request[:]); err != nil {
@@ -911,4 +914,23 @@ func TestSerializePeerMessage(T *testing.T) {
 		})
 	}
 
+}
+
+// TODO: implement
+func TestDeserializePeerMessage(T *testing.T) {
+	type TestCase struct {
+		testname    string
+		input       []byte
+		pieceCount  uint32
+		expected    Message
+		expectedErr error
+	}
+
+	testcases := []TestCase{}
+
+	for _, tc := range testcases {
+		T.Run(tc.testname, func(t *testing.T) {
+
+		})
+	}
 }

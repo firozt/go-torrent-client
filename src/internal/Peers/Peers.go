@@ -3,6 +3,7 @@ package peers
 
 import (
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -113,7 +114,7 @@ func NewBitTorrentProtocolHandshake(infoHash, peerID [20]byte) *PeerHandshake {
 // the BitTorrent peer wire protocol over TCP.
 // If successfull will attempt a bittorrent handshake
 // And if that is succesfull will return the tcp conn object
-func (peer Peer) PeerHandshakeProtocol(infoHash [20]byte, clientID [20]byte) (PeerConn, error) {
+func (peer Peer) PeerHandshakeProtocol(infoHash [20]byte, clientID [20]byte, pieceCount uint32) (PeerConn, error) {
 	if len(peer.IP()) == 0 || peer.Port() == 0 {
 		return PeerConn{}, ErrMalformedPeer(peer.Address())
 	}
@@ -181,7 +182,7 @@ func (peer Peer) PeerHandshakeProtocol(infoHash [20]byte, clientID [20]byte) (Pe
 	}
 
 	success = true
-	return MakePeerConn(peer, tcpConn), nil
+	return MakePeerConn(peer, tcpConn, pieceCount), nil
 }
 
 // SerializePeerHandshake builds the message defined in the bittorrent spec for initialising a peer connection
@@ -381,6 +382,7 @@ type PeerConn struct {
 	AmChoked    bool
 	IsChoked    bool
 	sendQueue   chan []byte // maybe a string?
+	pieceCount  uint32
 }
 
 // client shared state that should always be thread safe!!
@@ -390,7 +392,7 @@ type ClientSharedState struct {
 	mutex     sync.Mutex
 }
 
-func MakePeerConn(peer Peer, conn net.Conn) PeerConn {
+func MakePeerConn(peer Peer, conn net.Conn, pieceCount uint32) PeerConn {
 	return PeerConn{
 		peer:        peer,
 		conn:        conn,
@@ -398,32 +400,105 @@ func MakePeerConn(peer Peer, conn net.Conn) PeerConn {
 		AmChoked:    true,
 		IsChoked:    true,
 		bitfield:    Bitfield{},
+		pieceCount:  pieceCount,
 	}
-}
-
-func (pc PeerConn) SendBitfield(bitfield Bitfield) {
-	// TODO
 }
 
 func (pc PeerConn) StartLoop(bitfield Bitfield) {
 	defer pc.conn.Close() // close conn after loop ends
 
 	// send initial bitfield state
-
-	pc.SendBitfield(bitfield)
+	bitfieldMsg := Message{
+		ID:      MsgBitfield,
+		Payload: []byte(bitfield),
+	}
+	pc.SendMessage(bitfieldMsg)
 	wg := sync.WaitGroup{}
 
-	// wg.Go(pc.readLoop)
-	// wg.Go(pc.writeLoop)
+	wg.Go(pc.readLoop)
+	wg.Go(pc.writeLoop)
 
 	wg.Wait()
 }
 
-func (pc PeerConn) SendMessage(message Message) {
-	// TODO
+func (pc PeerConn) SendMessage(message Message) error {
+	msgBinary, err := message.Deserialize(pc.pieceCount)
+
+	if err != nil {
+		return err
+	}
+
+	bytesWritten, err := pc.conn.Write(msgBinary)
+
+	if err != nil {
+		return err
+	}
+
+	if bytesWritten != len(msgBinary) {
+		return ErrShortWrite
+	}
+
+	return nil
 
 }
 
+// TODO:
+// ignore keepalive (0x00_00_00_00)
+func (pc PeerConn) readLoop() {
+	var header [4]byte
+	MAX_LENGTH := uint32(24*1028+7)
+	for {
+		// read header length first to determine buffer length
+		_, err := io.ReadFull(pc.conn, header[:])
+
+		if err != nil {
+			fmt.Printf("[ERROR] read error, unable to read message recieved from peer\n")
+			return
+		}
+
+		messageLength := binary.BigEndian.Uint32(header[:])
+
+		if messageLength >= MAX_LENGTH {
+			fmt.Printf("[ERROR] header length is too large, refusing")
+			return
+		}
+
+		buf := make([]byte, messageLength)
+
+		n, err := io.ReadFull(pc.conn, buf)
+
+		if err != nil {
+			fmt.Printf("[ERROR] read error, unable to read message recieved from peer (after reading length header)\n")
+			return
+		}
+
+		if n != int(messageLength) {
+			fmt.Printf("%+v\n", ErrMessageLenIsNotAsAdvertised)
+			return
+		}
+
+		message, err := SerializePeerMessage(append(header[:], buf...), pc.pieceCount)
+
+		if err != nil {
+			fmt.Printf("[ERROR] %+v\n", ErrMessageLenIsNotAsAdvertised)
+			return
+		}
+
+		handleMessage(message)
+	}
+}
+
+func handleMessage(message Message) {
+
+}
+
+// waits for messages to appear in the send chan, deques it
+// deserializes the message and sends it to the peer
+// should run on another routine other than the main and read
 func (pc PeerConn) writeLoop() {
+	for {
+		message := <-pc.sendChannel
+		pc.SendMessage(message)
+	}
 
 }

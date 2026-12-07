@@ -79,6 +79,9 @@ var (
 
 	// Occurs when a piece lacks its four-byte index, four-byte offset, or block data.
 	ErrPieceMessagePayloadTooSmall = fmt.Errorf("piece payload length must be at least 9 bytes")
+
+	// occurs when only some of the message was sent
+	ErrShortWrite = fmt.Errorf("Error short write, only some of the bits in the message werer sent")
 )
 
 func ErrMalformedPeer(address string) error {

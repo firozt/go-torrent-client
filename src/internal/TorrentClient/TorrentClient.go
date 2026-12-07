@@ -85,7 +85,7 @@ func (t *TorrentClient) StartTorrent(torrentfile torrent.TorrentFile) {
 	// contact each peer
 	// TODO: do in parallel here instead of sequentially
 	for _, p := range *peerlist {
-		pc, err := p.PeerHandshakeProtocol(torrentfile.InfoHash, [20]byte{})
+		pc, err := p.PeerHandshakeProtocol(torrentfile.InfoHash, [20]byte{}, uint32(len(torrentfile.Pieces)))
 
 		if err != nil {
 			fmt.Printf("[LOGS] peer %s timed out while attempting to connect -> %+v\n", p.Address(), err)

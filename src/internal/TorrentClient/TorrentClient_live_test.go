@@ -297,7 +297,7 @@ func TestPeerHandshakeLive(t *testing.T) {
 	}
 
 	// TODO: find a way to test this effectively
-	testcases := []TestCase{
+	// testcases := []TestCase{
 		// {
 		// testname: "sanity check",
 		// input: TestInput{
@@ -305,26 +305,26 @@ func TestPeerHandshakeLive(t *testing.T) {
 		// 	infoHash: [20]byte{},
 		// },
 		// },
-	}
+	// }
 
-	for _, tc := range testcases {
-		t.Run(tc.testname, func(t *testing.T) {
-			_, err := tc.input.peer.PeerHandshakeProtocol(tc.input.infoHash, [20]byte{})
-
-			if tc.throwsErr && err == nil {
-				t.Errorf("Expected an error however recieved none")
-			}
-
-			if !tc.throwsErr && err != nil {
-				t.Errorf("An error was thrown none expected, %v", err)
-			}
-
-			// if got == peers.PeerConn{} {
-			// 	t.Errorf("got was nill, expected a non nil tcp connection object")
-			// }
-
-		})
-	}
+	// for _, tc := range testcases {
+	// 	t.Run(tc.testname, func(t *testing.T) {
+	// 		_, err := tc.input.peer.PeerHandshakeProtocol(tc.input.infoHash, [20]byte{})
+	//
+	// 		if tc.throwsErr && err == nil {
+	// 			t.Errorf("Expected an error however recieved none")
+	// 		}
+	//
+	// 		if !tc.throwsErr && err != nil {
+	// 			t.Errorf("An error was thrown none expected, %v", err)
+	// 		}
+	//
+	// 		// if got == peers.PeerConn{} {
+	// 		// 	t.Errorf("got was nill, expected a non nil tcp connection object")
+	// 		// }
+	//
+	// 	})
+	// }
 }
 
 /*
